@@ -72,6 +72,16 @@ class LifetimeSummary:
     session_count: int
 
 
+@dataclass(frozen=True)
+class ModelUsage:
+    provider: str
+    model: str
+    call_count: int
+    total_input: int
+    total_output: int
+    total_cost: float
+
+
 class TokenLedger:
     """Append-only token/cost log backed by SQLite."""
 
@@ -137,6 +147,61 @@ class TokenLedger:
             total_output=total_out,
             total_cost=total_cost,
             call_count=len(self._session_entries),
+        )
+
+    def model_breakdown(self) -> list[ModelUsage]:
+        """Lifetime usage per (provider, model), heaviest first."""
+        rows = self._conn.execute(
+            "SELECT provider, model, COUNT(*),"
+            " COALESCE(SUM(input_tokens), 0),"
+            " COALESCE(SUM(output_tokens), 0),"
+            " COALESCE(SUM(cost_usd), 0)"
+            " FROM ledger GROUP BY provider, model"
+            " ORDER BY SUM(input_tokens) + SUM(output_tokens) DESC"
+        ).fetchall()
+        return [
+            ModelUsage(
+                provider=r[0],
+                model=r[1],
+                call_count=r[2],
+                total_input=r[3],
+                total_output=r[4],
+                total_cost=r[5],
+            )
+            for r in rows
+        ]
+
+    def last_session_summary(self) -> SessionSummary | None:
+        """Summary of the most recent session recorded in the database.
+
+        Unlike :meth:`session_summary` (this process's in-memory entries),
+        this answers "what did my last run cost?" after the fact — each CLI
+        invocation is its own session, so a fresh ``TokenLedger`` always has
+        an empty in-memory session.
+        """
+        # rowid breaks timestamp ties (two calls can share a clock tick):
+        # insertion order is the ground truth for "most recent".
+        row = self._conn.execute(
+            "SELECT session_id FROM ledger ORDER BY timestamp DESC, rowid DESC"
+            " LIMIT 1"
+        ).fetchone()
+        if row is None:
+            return None
+        sid = row[0]
+        agg = self._conn.execute(
+            "SELECT COALESCE(SUM(input_tokens), 0),"
+            " COALESCE(SUM(output_tokens), 0),"
+            " COALESCE(SUM(cost_usd), 0),"
+            " COUNT(*)"
+            " FROM ledger WHERE session_id = ?",
+            (sid,),
+        ).fetchone()
+        return SessionSummary(
+            session_id=sid,
+            total_input=agg[0],
+            total_output=agg[1],
+            total_cost=agg[2],
+            call_count=agg[3],
         )
 
     def lifetime_summary(self) -> LifetimeSummary:

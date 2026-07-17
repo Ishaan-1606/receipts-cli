@@ -431,6 +431,218 @@ codebase context.
   skills claims check across all mapped KBs. Entries with no mapped KB keep
   the current "no codebase provided" behavior.
 
+**Phase 16 — model answers everywhere (close the feedback loop)**
+- Today the AMA loop asks a question, takes the answer, asks a follow-up,
+  judges it — and never shows what a good answer would have been. The dossier
+  generates ONE model answer per bullet (first question only). Fix both:
+
+  **16A — AMA answer reveal**
+  - New `generate_model_answer(result, question, provider)` in
+    `ama/interviewer.py`, mirroring `generate_question`'s shape and reusing the
+    dossier's grounded-answer prompt: 3–5 sentences, grounded ONLY in the
+    round's `VerificationResult.evidence` — never invents numbers, files, or
+    capabilities. Shown after the assessment in BOTH the CLI round loop and the
+    Textual AMA app.
+  - No-evidence branch (unsupported claims, non-code sections): the reveal
+    switches to honest-reframe guidance — how to answer without overclaiming —
+    instead of pretending evidence exists. The honesty constraint applies to
+    model answers exactly as it does to verdicts.
+  - The new completion is metered into the ledger and the TUI token counter
+    like every other call.
+
+  **16B — persist the model answer**
+  - Add a `model_answer` column to the `rounds` table in
+    `~/.receipts/readiness.db` (additive migration — existing DBs keep working,
+    old rows read as empty). `receipts readiness`'s "recent stumbles" then show
+    the answer you should have given next to the one you gave.
+
+  **16C — dossier: one model answer per question**
+  - Upgrade `_DOSSIER_SYSTEM`'s contract from
+    `{"questions": [...], "model_answer": "..."}` to one answer per question;
+    `DossierEntry.model_answer: str` becomes `model_answers: list[str]`;
+    `render_markdown` prints each answer as a blockquote directly under its
+    question. Same grounding rules as 16A.
+
+**Phase 17 — complete the slash-command palette**
+- Six CLI commands still have no REPL equivalent: `check`, `setup`, `tui`,
+  `export`, `ledger`, `dashboard`. Add each as a slash command using the
+  existing `_register` decorator pattern in `interactive/repl.py`, with the
+  `_prompt*` helpers for arguments:
+  - `/check` — provider connectivity check (no content sent).
+  - `/setup` — runs the first-time setup wizard.
+  - `/tui` — prompts resume + codebase, launches the Textual verify app.
+  - `/export` — prompts a .md or .tex path, converts to PDF.
+  - `/ledger` — prompts lifetime vs. current-session view.
+  - `/dashboard` — launches the one-screen status TUI.
+- While in there: the REPL handlers hardcode threshold 0.5 where the CLI
+  exposes `--threshold` — leave the default but stop hiding it (mention it in
+  /help output).
+
+**Phase 18 — scale provisioning: large multi-source knowledge bases**
+- Resume-agnostic scenario: any user ingests several sources — project repos,
+  work-experience codebases, everything they can point the tool at — and the
+  KB grows from ~300 artifacts to 1000+. The RAG design already keeps per-call
+  LLM context constant (only the top-k retrieved chunks ever reach the model,
+  no matter how big the KB gets) and Chroma comfortably handles far more
+  vectors than this. The real bottlenecks at this scale are ingest budgeting
+  and retrieval calibration:
+
+  **18A — budget scaling & smarter allocation**
+  - The ingest token budget is a fixed default today, allocated greedily in
+    directory-walk order — alphabetically early files eat the budget and one
+    big folder can starve the rest. Make the budget configurable (`--budget`,
+    default auto-scaled to corpus size) and allocate by importance: source
+    files over config/boilerplate, spread across top-level directories.
+    Always report exactly what was dropped — silent truncation reads as
+    "covered everything" when it didn't.
+
+  **18B — incremental re-ingest**
+  - Artifacts are already content-addressed; re-ingesting a source should
+    upsert only new/changed artifacts instead of re-embedding the entire
+    corpus — a 10-minute re-index becomes seconds after small edits. Show
+    progress and an ETA on large first-time ingests so a 1000-artifact embed
+    doesn't look like a hang.
+
+  **18C — retrieval calibration at scale**
+  - With a heterogeneous 1000+ artifact corpus, near-miss evidence
+    cross-contaminates: a claim about project A can retrieve plausible-looking
+    chunks from work repo B, producing a false "Verified". Store a source
+    label in chunk metadata, filter retrieval by the entry's mapped source
+    (extends the Phase 15 router), and re-validate the similarity threshold
+    against a large mixed corpus — measure it, don't hand-wave it. This is
+    the honesty constraint applied to scale: a bigger KB must never make
+    verification *more* credulous.
+
+  **18D — non-code sections stay honest at scale**
+  - Publications, certifications, education never gain fake code evidence
+    just because the corpus got bigger — the plausible short-circuit stays
+    exactly as strict. Skills claims keep searching across all mapped sources.
+
+**Phase 19 — remote sources: GitHub-first ingestion & JD-by-URL**
+- `receipts ingest <github-url>` already shallow-clones and embeds — but the
+  KB it produces is keyed by the random temp-dir path, so verify/ama/dossier
+  can never find it again. Make remote repos first-class:
+
+  **19A — durable KB identity for URLs**
+  - Key remote KBs by normalized URL (`owner_repo_<hash8>`) instead of the
+    temp path, and keep a small manifest (`~/.receipts/kb/manifest.json`)
+    mapping source (URL or local path) → KB dir. Re-ingesting the same URL
+    reuses/refreshes the same KB. `verify`, `ama`, `dossier`, `rewrite`, and
+    `--map` accept a URL or manifest alias anywhere they accept a folder.
+
+  **19B — private repos & branches**
+  - `GITHUB_TOKEN` env var (BYOK-style, never stored, never logged) injected
+    into HTTPS clone URLs when present; `--branch` option; optional full-depth
+    clone flag so Phase 12B git evidence (timespan, contributors) works on
+    remote repos too — depth=1 currently erases history.
+
+  **19C — JD from a URL**
+  - `--jd-url` alongside `--jd` on verify/rewrite/score: fetch the page, strip
+    HTML to text, feed the existing keyword-gap and ATS paths. Job boards that
+    block bots (LinkedIn, Indeed) fail gracefully with "copy the JD text into
+    a file and pass --jd" — never a crash, never silent.
+
+**Phase 20 — universal language coverage (extraction parity)**
+- The product promise is "verify claims against your codebase" — with no
+  fine print about which language the codebase is written in. Today the
+  extractor produces real function/class-level evidence for exactly five
+  extensions (.py .js .jsx .ts .tsx); every other language falls back to a
+  first-100-lines plain-text excerpt, which in most compiled/JVM languages
+  is import boilerplate. Result: users of other stacks get "Unsupported"
+  verdicts caused by missing evidence, not false claims — an honesty bug,
+  not a feature gap.
+- Bring the mainstream language set to parity: Java, Kotlin, Go, Rust,
+  C/C++, C#, PHP, Ruby, Swift — chosen by usage share, not by any one
+  resume. Each gets: a tree-sitter grammar where
+  tree-sitter-language-pack provides one (Linux/macOS), and a regex
+  signature fallback (the path that matters on Windows, where tree-sitter
+  is disabled).
+- Smarter fallback for anything still unsupported: skip past the
+  import/package block before excerpting and raise the excerpt cap, so
+  file-head boilerplate stops crowding out real logic.
+- Fixture test per language family: a claim that is true of the fixture
+  repo must flip from Unsupported to Verified once its language lands —
+  same test shape for every language, no language privileged.
+
+**Phase 21 — TUI everywhere**
+- Today only three flows have a Textual UI: `tui` (verify), `ama --tui`, and
+  `dashboard`; `ingest --tui` exists but is local-folder-only. Everything else
+  (score, rewrite, dossier, readiness, ledger, export, check/setup) is plain
+  terminal output. Bring every screen up to the same standard:
+  - A unified app shell: one Textual application with a screen per workflow
+    (ingest, verify, score, rewrite diff, dossier browser, AMA chat,
+    readiness trends, ledger), switchable without exiting; each command's
+    `--tui` flag deep-links straight to its screen.
+  - The persistent status bar (provider, model, live token/cost) appears on
+    every screen, not just verify/AMA.
+  - Long operations get real progress: embedding progress + ETA during
+    ingest, per-bullet progress in dossier/rewrite, streaming text where the
+    provider supports it.
+  - Screens that render data (score breakdown, readiness trend, ledger) get
+    proper tables/bars instead of printed text; the rewrite screen keeps the
+    side-by-side diff.
+  - Keyboard-first: consistent bindings across screens (q quits the screen,
+    ? shows help), documented in a footer bar.
+  - The plain CLI output stays as-is for scripting — TUI is additive, never a
+    replacement (same rule as the slash commands).
+
+**Phase 22 — next-generation retrieval (beyond kNN)**
+- Today retrieval is single-shot dense kNN: embed the claim, take the nearest
+  chunks by cosine distance, done. That has two blind spots: (a) exact
+  identifiers ("Alembic", "pgvector", "docker-compose") are lexical signals
+  that embeddings blur, and (b) corpus-level claims ("microservices
+  architecture", "22 routes", "modular service layer") are properties of the
+  WHOLE repo that no single chunk can evidence. Upgrade the stack with the
+  current state of the art, kept local-first and free-tier friendly:
+
+  **22A — hybrid retrieval (dense + sparse + fusion)**
+  - Add a BM25 lexical index alongside Chroma (pure-Python, e.g. rank_bm25 or
+    built from scratch — no heavy deps), query both, merge with reciprocal
+    rank fusion. Zero LLM calls, biggest single win for code because resume
+    claims are full of exact tech names that BM25 nails and embeddings miss.
+
+  **22B — contextual chunk enrichment at ingest**
+  - Before embedding, prepend each chunk with a one-line generated context
+    ("auth middleware in backend/api, validates Clerk JWTs...") — Anthropic's
+    contextual-retrieval technique. One cheap LLM call per artifact at ingest
+    time (free on Ollama, metered like everything else), dramatically better
+    disambiguation at query time. Cache by content hash so re-ingest doesn't
+    regenerate.
+
+  **22C — corpus-level intelligence (the "knows the whole repo" layer)**
+  - Hierarchical summaries, RAPTOR-style but pragmatic: per-file summaries →
+    per-directory summaries → one repo-level architecture summary, each
+    embedded as first-class searchable artifacts. A claim about overall
+    architecture retrieves the repo summary; a claim about a feature
+    retrieves the module summary; a claim about a function retrieves the
+    chunk. Plus: inject Phase 12 CodeFacts (route/model/component counts) and
+    a lightweight import/dependency map as global evidence available to every
+    verification call. This — not a bigger k — is what gives the tool "raw
+    intelligence of the entire KB".
+
+  **22D — query-side intelligence**
+  - Multi-query expansion: rewrite each claim into 2-3 search queries phrased
+    the way code would look ("reduced query latency" → "index creation",
+    "caching", "async batching"). HyDE for vague/numeric claims: generate a
+    hypothetical code snippet that WOULD prove the claim, embed that, search
+    with it. Both use the configured provider, both metered.
+
+  **22E — reranking + bounded iterative retrieval**
+  - LLM-as-reranker: fuse top-20 candidates from 22A/22C/22D, ask the model
+    to rerank to top-5 before verification (works on Ollama/Gemini — no
+    cross-encoder dependency). If the verifier's evidence is inconclusive,
+    allow ONE reformulate-and-retry retrieval hop — bounded, never an
+    unbounded agent loop.
+
+  **22F — calibration gate (the honesty regression test)**
+  - Build a small labeled benchmark: bullets with known ground truth against
+    a fixture repo (true claims, subtly false claims, fabricated claims).
+    Measure verdict precision/recall before and after each 22x sub-phase.
+    Hard rule: a retrieval upgrade ships ONLY if the false-"Verified" rate
+    does not increase — better retrieval must make the tool sharper, never
+    more credulous. Every heavier feature (22B, 22D, 22E) is independently
+    toggleable in config so the default path stays fast on modest machines.
+
 ---
 
 ## Future scope — beyond the CLI

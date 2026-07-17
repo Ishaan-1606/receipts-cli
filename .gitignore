@@ -23,3 +23,11 @@ dossier.pdf
 # Editor / assistant local state
 .claude/
 .vscode/
+
+# LaTeX build artifacts (receipts export / pdflatex)
+*.aux
+*.toc
+resume_optimized.log
+resume_optimized.out
+sanity_dossier.md
+sanity_dossier.pdf

@@ -18,12 +18,20 @@ pip install codebase-receipts-cli
 ```
 
 This puts `receipts` on your PATH. Then run the guided setup — it asks
-which provider you want, where to get a key, stores everything in
-`~/.receipts/.env` (works from any folder), and validates the connection:
+which provider you want (and only that: pick a number, paste a key or
+accept the local Ollama endpoint), stores everything in `~/.receipts/.env`
+(works from any folder), and validates the connection:
 
 ```bash
 receipts setup
 receipts check      # confirm: shows provider + resolved models
+```
+
+That's the whole setup. From here it's three commands to a verified resume:
+
+```bash
+receipts ingest path/to/your/project     # index the code
+receipts verify resume.tex path/to/your/project
 ```
 
 Optional extras:
@@ -97,15 +105,14 @@ Receipts defaults to Ollama. Your code and resume never leave your machine.
 |------|-----------------|
 | Install | Download from [ollama.com/download](https://ollama.com/download) |
 | Start | Launch the Ollama app (Win/Mac) or `ollama serve` (Linux) |
-| Pull chat model | `ollama pull gpt-oss:20b` |
+| Pull chat model | `ollama pull gemma3:12b` |
 | Pull embed model | `ollama pull nomic-embed-text` |
 
 > [!TIP]
-> `gpt-oss:20b` needs ~16 GB RAM. If that's too much, use a lighter model:
-> ```bash
-> ollama pull gemma3:4b
-> ```
-> Then set `OLLAMA_CHAT_MODEL=gemma3:4b` in your `.env`.
+> Pick the chat model by your RAM: `gemma3:4b` (~4 GB, fast),
+> `gemma3:12b` (~9 GB, good balance), `gpt-oss:20b` (~16 GB, strongest but
+> it's a thinking model — expect ~2 minutes per verification call).
+> Set your choice as `OLLAMA_CHAT_MODEL` in `.env`.
 
 Check what you have: `ollama list`
 
@@ -136,6 +143,10 @@ cp .env.example .env
 <tr><td><code>GEMINI_EMBED_MODEL</code></td><td>Gemini embedding model. Same warning: don't switch mid-project</td></tr>
 <tr><td><code>ANTHROPIC_API_KEY</code></td><td>Paid. Only if <code>RECEIPTS_PROVIDER=anthropic</code></td></tr>
 <tr><td><code>OPENAI_API_KEY</code></td><td>Paid. Only if <code>RECEIPTS_PROVIDER=openai</code></td></tr>
+<tr><td><code>RECEIPTS_EMBED_PROVIDER</code></td><td>Optional split: embed with one provider, chat with another (e.g. free Ollama embeddings + Gemini chat). Must match whatever embedded your KB</td></tr>
+<tr><td><code>RECEIPTS_HYBRID</code></td><td>Hybrid retrieval (embeddings + keyword match). On by default, zero extra LLM calls; <code>0</code> disables</td></tr>
+<tr><td><code>RECEIPTS_ENRICH</code> / <code>RECEIPTS_SUMMARIES</code> / <code>RECEIPTS_QUERY_EXPANSION</code> / <code>RECEIPTS_RERANK</code></td><td>Optional LLM-powered retrieval upgrades, all off by default — see <code>.env.example</code> for what each costs and does</td></tr>
+<tr><td><code>GITHUB_TOKEN</code></td><td>Only for ingesting private GitHub repos by URL. Read from the environment at clone time, never stored</td></tr>
 </table>
 
 Your `.env` is gitignored. Never commit it. Never share the keys inside it.
@@ -158,18 +169,28 @@ OK - provider 'ollama' is ready.
 ### Ingest a codebase
 
 ```bash
-uv run receipts ingest path/to/some/project
+uv run receipts ingest path/to/some/project      # local folder
+uv run receipts ingest https://github.com/you/repo   # or straight from GitHub
 ```
 
 A successful run prints: ASCII file tree, secrets report (committed `.env`
 files get flagged in red), artifact count, and KB confirmation:
 
 ```
-Extracted 112 artifact(s), ~21365 tokens (budget 100000).
+Extracted 374 artifact(s), ~129,742 tokens (budget auto 129,742).
 
-Embedding 112 artifact(s) via 'ollama' ...
-Knowledge base: 112 artifact(s) stored in ~/.receipts/kb/myproject_a1b2c3d4
+Syncing 374 artifact(s) into the knowledge base via 'ollama' ...
+  embedded 320/374 — ETA 0:46
+Knowledge base: 374 new, 0 changed, 0 unchanged (embedding skipped),
+  0 stale removed — 374 artifact(s) in ~/.receipts/kb/myproject_a1b2c3d4
 ```
+
+Re-ingesting after edits only re-embeds what changed (seconds, not
+minutes). GitHub ingests register an alias (`you/repo`) you can use
+anywhere a folder is accepted; add `--branch` to pick a branch and
+`GITHUB_TOKEN` in your environment for private repos. Works in every
+mainstream language — Python, JS/TS, Java, Kotlin, Go, Rust, C/C++, C#,
+PHP, Ruby, Swift all get real function/class-level extraction.
 
 ### Verify your resume
 
@@ -184,6 +205,8 @@ Add flags for more:
 |------|-------------|
 | `--rewrite` | Honest rewrites for weak bullets |
 | `--jd jd.txt` | Keyword gap analysis against a job description |
+| `--jd-url <url>` | Same, fetching the JD straight from a posting URL |
+| `--map "entry=./repo"` | Multi-repo: route each resume entry to its own codebase (repeatable; accepts folders, GitHub URLs, or aliases) |
 | `--threshold 0.4` | Stricter evidence matching (default 0.5, lower = stricter) |
 
 ### Launch the TUI
@@ -217,8 +240,23 @@ get asked about 3x more often. Each round:
 4. Your follow-up answer
 5. Assessment: did it hold up?
 
-Ends with a summary of strengths, weaknesses, and overall readiness.
+Ends with a summary of strengths, weaknesses, and overall readiness — and
+after every round it reveals **a strong, honest answer** grounded in your
+actual code, so you learn the answer, not just the grade.
 Type `quit` or `q` at any prompt to end early.
+
+### The rest of the toolbox
+
+| Command | What it does |
+|---------|-------------|
+| `receipts rewrite resume.tex ./project --jd jd.txt` | Full rewrite pipeline → `resume_optimized.tex` + before/after ATS scores |
+| `receipts score resume.tex jd.txt` | ATS score (keyword match, verbs, quantification) — no LLM calls |
+| `receipts dossier resume.tex ./project` | Night-before study doc: per bullet, the verdict, evidence, likely questions, and a model answer per question |
+| `receipts readiness` | Held-up trends across saved interviews (`--tui` for the full screen) |
+| `receipts export dossier.md` | Markdown → PDF (pure Python). `.tex` → PDF needs MiKTeX/TeX Live/tectonic installed |
+| `receipts ledger` | Lifetime token/cost totals (`--session` for the last run, `--tui` for the per-model table) |
+| `receipts dashboard` | One-app hub: dashboard, readiness, and ledger screens — `d`/`r`/`l` to switch, `q` to quit |
+| `receipts interactive` | Slash-command REPL: every command as `/verify`, `/ama`, `/score`… forgiving on typos |
 
 ### Token ledger
 
@@ -236,7 +274,7 @@ consistency.
 uv run pytest
 ```
 
-136 tests, zero network access, no Ollama needed.
+520 tests, zero network access, no Ollama needed.
 
 ---
 

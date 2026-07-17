@@ -136,6 +136,99 @@ def test_default_kb_dir_is_stable(tmp_path: Path) -> None:
     assert tmp_path.name in d1.name
 
 
+# ---------------------------------------------------------------------------
+# Phase 18B — incremental sync
+# ---------------------------------------------------------------------------
+
+
+def _embed_calls(provider: FakeProvider) -> list:
+    return [c for c in provider.calls if c.kind == "embed"]
+
+
+def _arts(n: int = 3) -> list[Artifact]:
+    return [
+        _make_artifact(name=f"fn_{i}", code=f"def fn_{i}(): pass") for i in range(n)
+    ]
+
+
+def test_sync_first_run_adds_everything(tmp_path: Path) -> None:
+    provider = FakeProvider()
+    kb = KnowledgeBase(tmp_path)
+    stats = kb.sync_artifacts(_arts(), provider, source="proj")
+    assert (stats.added, stats.changed, stats.unchanged, stats.removed) == (3, 0, 0, 0)
+    assert stats.embedded == 3
+    assert kb.count() == 3
+
+
+def test_sync_unchanged_corpus_embeds_nothing(tmp_path: Path) -> None:
+    provider = FakeProvider()
+    kb = KnowledgeBase(tmp_path)
+    kb.sync_artifacts(_arts(), provider, source="proj")
+    calls_before = len(_embed_calls(provider))
+
+    stats = kb.sync_artifacts(_arts(), provider, source="proj")
+
+    assert (stats.added, stats.changed, stats.unchanged, stats.removed) == (0, 0, 3, 0)
+    assert stats.embedded == 0
+    assert len(_embed_calls(provider)) == calls_before  # zero new embed calls
+
+
+def test_sync_changed_artifact_reembeds_only_it(tmp_path: Path) -> None:
+    provider = FakeProvider()
+    kb = KnowledgeBase(tmp_path)
+    kb.sync_artifacts(_arts(), provider, source="proj")
+
+    edited = _arts()
+    edited[1] = _make_artifact(name="fn_1", code="def fn_1(): return 'EDITED'")
+    stats = kb.sync_artifacts(edited, provider, source="proj")
+
+    assert (stats.added, stats.changed, stats.unchanged, stats.removed) == (0, 1, 2, 0)
+    last_embed = _embed_calls(provider)[-1]
+    assert last_embed.texts == ["def fn_1(): return 'EDITED'"]
+
+    results = kb.search("fn_1", provider, n_results=3)
+    assert any("EDITED" in r.code for r in results)
+
+
+def test_sync_removes_stale_artifacts(tmp_path: Path) -> None:
+    provider = FakeProvider()
+    kb = KnowledgeBase(tmp_path)
+    kb.sync_artifacts(_arts(3), provider, source="proj")
+
+    stats = kb.sync_artifacts(_arts(2), provider, source="proj")
+
+    assert stats.removed == 1
+    assert stats.unchanged == 2
+    assert kb.count() == 2
+
+
+# ---------------------------------------------------------------------------
+# Phase 18C — source labels & filtered retrieval
+# ---------------------------------------------------------------------------
+
+
+def test_search_source_filter_blocks_cross_contamination(tmp_path: Path) -> None:
+    provider = FakeProvider()
+    kb = KnowledgeBase(tmp_path)
+    kb.add_artifacts(
+        [_make_artifact(rel_path="a/auth.py", name="login_a", code="def login(): a")],
+        provider,
+        source="project-a",
+    )
+    kb.add_artifacts(
+        [_make_artifact(rel_path="b/auth.py", name="login_b", code="def login(): b")],
+        provider,
+        source="project-b",
+    )
+
+    unfiltered = kb.search("login", provider, n_results=5)
+    assert {r.source for r in unfiltered} == {"project-a", "project-b"}
+
+    only_a = kb.search("login", provider, n_results=5, source="project-a")
+    assert only_a
+    assert all(r.source == "project-a" for r in only_a)
+
+
 def test_search_distance_ordering(tmp_path: Path) -> None:
     provider = FakeProvider()
     kb = KnowledgeBase(tmp_path)

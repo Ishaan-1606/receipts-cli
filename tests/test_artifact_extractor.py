@@ -83,3 +83,72 @@ def test_python_script_without_defs_still_yields_excerpt(tmp_path: Path) -> None
     )
     assert len(extraction.artifacts) == 1
     assert extraction.artifacts[0].kind == "file"
+
+
+# ---------------------------------------------------------------------------
+# Phase 18A — auto budget & importance allocation
+# ---------------------------------------------------------------------------
+
+
+def test_auto_budget_keeps_whole_corpus(fixture_repo: Path) -> None:
+    result = scan(fixture_repo)
+    extraction = extract_artifacts(
+        fixture_repo, result.files, token_budget=None, count_tokens=chars4
+    )
+    assert extraction.auto_budget
+    assert extraction.dropped_over_budget == 0
+    assert extraction.used_tokens == extraction.corpus_tokens
+    assert extraction.budget == extraction.corpus_tokens
+
+
+def test_over_budget_prefers_code_over_file_excerpts(tmp_path: Path) -> None:
+    # Under the old greedy walk-order allocation, the alphabetically-first
+    # big README ate the whole budget. Importance allocation must keep the
+    # parsed function and drop the excerpt instead.
+    (tmp_path / "AAA_README.md").write_text("filler " * 400, encoding="utf-8")
+    (tmp_path / "zzz_module.py").write_text(
+        "def core_logic():\n    return 42\n", encoding="utf-8"
+    )
+    result = scan(tmp_path)
+    extraction = extract_artifacts(
+        tmp_path, result.files, token_budget=50, count_tokens=chars4
+    )
+
+    kept_kinds = {a.kind for a in extraction.artifacts}
+    assert "function" in kept_kinds
+    assert extraction.dropped_over_budget >= 1
+    assert extraction.dropped_by_dir.get(".", 0) >= 1
+    assert extraction.dropped_tokens > 0
+
+
+def test_over_budget_spreads_across_top_dirs(tmp_path: Path) -> None:
+    # Two equally-sized functions per directory; a budget that fits two must
+    # take one from EACH top-level dir, not both from the first.
+    for d in ("aaa", "bbb"):
+        (tmp_path / d).mkdir()
+        for i in range(2):
+            (tmp_path / d / f"m{i}.py").write_text(
+                f"def {d}_fn_{i}():\n    return '{'x' * 80}'\n",
+                encoding="utf-8",
+            )
+    result = scan(tmp_path)
+    one_fn_tokens = (
+        extract_artifacts(
+            tmp_path, result.files, token_budget=None, count_tokens=chars4
+        )
+        .artifacts[0]
+        .token_estimate
+    )
+
+    extraction = extract_artifacts(
+        tmp_path,
+        result.files,
+        token_budget=one_fn_tokens * 2,
+        count_tokens=chars4,
+    )
+
+    assert len(extraction.artifacts) == 2
+    kept_dirs = {a.rel_path.split("/", 1)[0] for a in extraction.artifacts}
+    assert kept_dirs == {"aaa", "bbb"}
+    assert extraction.dropped_over_budget == 2
+    assert extraction.dropped_by_dir == {"aaa": 1, "bbb": 1}

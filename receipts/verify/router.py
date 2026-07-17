@@ -35,25 +35,53 @@ from receipts.verify.verifier import (
 class EntryKBMap:
     entry_filter: str  # substring matched against entry headings
     source_path: Path
+    # Phase 19: pre-resolved KB dir for URL/alias sources. None means the
+    # classic local-folder behavior (default_kb_dir of source_path).
+    kb_dir: Path | None = None
+    label: str = ""  # display label; falls back to source_path.name
+
+    @property
+    def display_label(self) -> str:
+        return self.label or self.source_path.name
 
 
-def parse_map_options(raw: list[str]) -> list[EntryKBMap]:
-    """Parse repeatable ``--map "entry substring=./path"`` options."""
+def parse_map_options(
+    raw: list[str],
+    *,
+    resolve: Callable[[str], tuple[Path, str]] | None = None,
+) -> list[EntryKBMap]:
+    """Parse repeatable ``--map "entry substring=<source>"`` options.
+
+    ``<source>`` may be a local folder, and — when a ``resolve`` callable is
+    supplied (the CLI passes its source resolver) — also a git URL or a
+    manifest alias. ``resolve(spec)`` returns ``(kb_dir, label)``.
+    """
     maps: list[EntryKBMap] = []
     for item in raw:
         if "=" not in item:
             raise ReceiptsError(
                 f'Bad --map value "{item}". Expected format:'
-                ' --map "entry substring=./path/to/codebase"'
+                ' --map "entry substring=<folder | git URL | alias>"'
             )
-        entry_filter, _, path_str = item.partition("=")
+        entry_filter, _, spec = item.partition("=")
         entry_filter = entry_filter.strip()
-        path_str = path_str.strip()
-        if not entry_filter or not path_str:
+        spec = spec.strip()
+        if not entry_filter or not spec:
             raise ReceiptsError(
                 f'Bad --map value "{item}". Both sides of "=" are required.'
             )
-        maps.append(EntryKBMap(entry_filter=entry_filter, source_path=Path(path_str)))
+        if resolve is not None and not Path(spec).is_dir():
+            kb_dir, label = resolve(spec)
+            maps.append(
+                EntryKBMap(
+                    entry_filter=entry_filter,
+                    source_path=Path(spec),
+                    kb_dir=kb_dir,
+                    label=label,
+                )
+            )
+        else:
+            maps.append(EntryKBMap(entry_filter=entry_filter, source_path=Path(spec)))
     return maps
 
 
@@ -96,12 +124,12 @@ class KBRouter:
     ) -> None:
         self.maps = maps
         self._kbs: list[tuple[EntryKBMap, KnowledgeBase]] = [
-            (m, KnowledgeBase(kb_dir_fn(m.source_path))) for m in maps
+            (m, KnowledgeBase(m.kb_dir or kb_dir_fn(m.source_path))) for m in maps
         ]
 
-    def empty_sources(self) -> list[Path]:
-        """Mapped codebases whose KB has never been ingested."""
-        return [m.source_path for m, kb in self._kbs if kb.count() == 0]
+    def empty_sources(self) -> list[str]:
+        """Display labels of mapped codebases whose KB was never ingested."""
+        return [m.display_label for m, kb in self._kbs if kb.count() == 0]
 
     def kb_for_entry(self, entry_heading: str) -> KnowledgeBase | None:
         lowered = entry_heading.lower()
@@ -111,7 +139,7 @@ class KBRouter:
         return None
 
     def multi_kb(self) -> MultiKB:
-        return MultiKB([(m.source_path.name, kb) for m, kb in self._kbs])
+        return MultiKB([(m.display_label, kb) for m, kb in self._kbs])
 
     def entry_filters(self) -> list[str]:
         return [m.entry_filter for m in self.maps]

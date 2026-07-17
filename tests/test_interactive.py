@@ -19,6 +19,28 @@ def test_all_core_commands_registered():
     assert expected.issubset(registered)
 
 
+def test_every_cli_command_has_a_slash_equivalent():
+    """Phase 17: the palette covers every CLI subcommand (interactive itself
+    excluded — you're already in it)."""
+    expected = {
+        "check",
+        "setup",
+        "ingest",
+        "verify",
+        "tui",
+        "ama",
+        "rewrite",
+        "score",
+        "dossier",
+        "readiness",
+        "export",
+        "ledger",
+        "dashboard",
+    }
+    registered = {cmd.name for cmd in _COMMANDS.values()}
+    assert expected.issubset(registered)
+
+
 def test_aliases_registered():
     assert "h" in _COMMANDS
     assert "s" in _COMMANDS
@@ -156,3 +178,53 @@ def test_quit_alias_bye():
     cmd, args = _find_command("bye")
     assert cmd is not None
     assert cmd.name == "quit"
+
+
+def test_check_is_exact_not_fuzzy_verify():
+    """/check must hit the connectivity check, not fuzzy-match check-resume."""
+    cmd, args = _find_command("/check")
+    assert cmd is not None
+    assert cmd.name == "check"
+
+
+def test_check_resume_alias_still_verify():
+    cmd, args = _find_command("check-resume")
+    assert cmd is not None
+    assert cmd.name == "verify"
+
+
+def test_tui_alias_t():
+    cmd, args = _find_command("t")
+    assert cmd is not None
+    assert cmd.name == "tui"
+
+
+def test_export_alias_pdf():
+    cmd, args = _find_command("pdf")
+    assert cmd is not None
+    assert cmd.name == "export"
+
+
+def test_export_with_inline_path_arg():
+    cmd, args = _find_command("/export dossier.md")
+    assert cmd is not None
+    assert cmd.name == "export"
+    assert args == "dossier.md"
+
+
+def test_ledger_alias_tokens():
+    cmd, args = _find_command("tokens")
+    assert cmd is not None
+    assert cmd.name == "ledger"
+
+
+def test_dashboard_alias_dash():
+    cmd, args = _find_command("dash")
+    assert cmd is not None
+    assert cmd.name == "dashboard"
+
+
+def test_setup_alias_configure():
+    cmd, args = _find_command("configure")
+    assert cmd is not None
+    assert cmd.name == "setup"

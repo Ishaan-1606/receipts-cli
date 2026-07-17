@@ -59,8 +59,14 @@ def setup() -> None:
     typer.echo("Config will be saved to: " + str(GLOBAL_CONFIG_PATH))
     typer.echo("")
     typer.echo("Pick your LLM provider:")
-    typer.echo("  [1] ollama    — local, free, private (needs the Ollama app)")
-    typer.echo("  [2] gemini    — free API key from https://aistudio.google.com/apikey")
+    typer.echo(
+        "  [1] ollama    — fully private: nothing leaves your machine."
+        " Best with a GPU or a small model; slow on plain laptop CPUs"
+    )
+    typer.echo(
+        "  [2] gemini    — fastest on ordinary laptops, free API key from"
+        " https://aistudio.google.com/apikey (recommended for public code)"
+    )
     typer.echo("  [3] anthropic — Claude, paid key (embeddings via a second provider)")
     typer.echo("  [4] openai    — OpenAI or any compatible host (Groq/OpenRouter)")
 
@@ -82,6 +88,12 @@ def setup() -> None:
         values["OLLAMA_CHAT_MODEL"] = typer.prompt(
             "Chat model", default="gemma3:4b"
         ).strip()
+        host = typer.prompt(
+            "Ollama endpoint (Enter for the standard local install)",
+            default="http://localhost:11434",
+        ).strip()
+        if host and host != "http://localhost:11434":
+            values["OLLAMA_HOST"] = host
     elif provider == "gemini":
         typer.echo("")
         typer.echo("Get a FREE key at https://aistudio.google.com/apikey")
@@ -169,22 +181,99 @@ def _write_global_config(values: dict[str, str]) -> None:
     GLOBAL_CONFIG_PATH.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
+def _resolve_kb_source(spec: str) -> tuple[Path, str]:
+    """Resolve a codebase spec to ``(kb_dir, display_label)``.
+
+    Accepts, in priority order: a git URL (durable URL-keyed KB), an existing
+    local folder (classic behavior), or a manifest alias recorded by a
+    previous ingest. Raises ReceiptsError with the known aliases otherwise.
+    """
+    from receipts.ingest.git_source import (
+        kb_dir_for_url,
+        looks_like_git_url,
+        repo_slug,
+    )
+    from receipts.ingest.manifest import known_aliases, lookup_source
+    from receipts.verify.kb import default_kb_dir
+
+    if looks_like_git_url(spec):
+        return kb_dir_for_url(spec), repo_slug(spec)
+
+    path = Path(spec)
+    if path.is_dir():
+        return default_kb_dir(path), path.resolve().name
+
+    entry = lookup_source(spec)
+    if entry is not None:
+        return Path(entry.kb_dir), entry.alias or spec
+
+    aliases = known_aliases()
+    hint = f"\n  Known sources: {', '.join(aliases)}" if aliases else ""
+    raise ReceiptsError(
+        f"'{spec}' is not a folder, a git URL, or a known alias.{hint}\n"
+        "  Ingest it first: receipts ingest <folder-or-url>"
+    )
+
+
+def _resolve_jd(jd: str | None, jd_url: str | None) -> str | None:
+    """Turn --jd / --jd-url into a JD file path (fetching when needed)."""
+    if jd and jd_url:
+        raise ReceiptsError("Pass either --jd or --jd-url, not both.")
+    if not jd_url:
+        return jd
+
+    import hashlib
+
+    from receipts.verify.jd_fetch import fetch_jd_text
+
+    typer.echo(f"Fetching JD from {jd_url} ...")
+    text = fetch_jd_text(jd_url)
+    cache_dir = Path.home() / ".receipts" / "jd"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    name = hashlib.sha256(jd_url.encode()).hexdigest()[:8]
+    jd_path = cache_dir / f"jd_{name}.txt"
+    jd_path.write_text(text, encoding="utf-8")
+    typer.echo(f"  {len(text):,} chars of text extracted → {jd_path}")
+    return str(jd_path)
+
+
 @app.command()
 def ingest(
     source: str = typer.Argument(
         ..., help="Local folder or git URL of the codebase to ingest."
     ),
-    token_budget: int = typer.Option(
-        100_000,
+    token_budget: int | None = typer.Option(
+        None,
+        "--budget",
         "--token-budget",
-        help="Rough token cap for extracted code artifacts.",
+        help="Token cap for extracted artifacts."
+        " Default: auto-scaled to the corpus size (up to 1M tokens).",
+    ),
+    branch: str | None = typer.Option(
+        None,
+        "--branch",
+        help="Branch or tag to clone (git URLs only).",
+    ),
+    full_history: bool = typer.Option(
+        False,
+        "--full-history",
+        help="Clone the full git history instead of a shallow clone"
+        " (git URLs only; needed for commit-timespan/contributor evidence).",
     ),
     use_tui: bool = typer.Option(
         False, "--tui", help="Use the full-screen TUI with a progress bar."
     ),
 ) -> None:
     """Scan a codebase, report likely secrets, and extract key code artifacts."""
-    from receipts.ingest.git_source import cloned_repo, looks_like_git_url
+    from receipts.ingest.git_source import (
+        canonical_git_url,
+        cloned_repo,
+        kb_dir_for_url,
+        looks_like_git_url,
+        repo_slug,
+    )
+    from receipts.ingest.manifest import record_source
+    from receipts.verify.kb import default_kb_dir
 
     if use_tui:
         root = Path(source)
@@ -198,21 +287,41 @@ def ingest(
 
     try:
         if looks_like_git_url(source):
+            kb_dir = kb_dir_for_url(source)
+            alias = repo_slug(source)
             typer.echo(f"Cloning {source} ...")
-            with cloned_repo(source) as root:
-                _run_ingest(root, token_budget)
+            with cloned_repo(source, branch=branch, full_history=full_history) as root:
+                _run_ingest(root, token_budget, kb_dir=kb_dir, source_label=alias)
+            record_source(canonical_git_url(source), kb_dir, alias=alias, kind="remote")
+            typer.secho(
+                f"Registered alias '{alias}' — use it (or the URL) anywhere a"
+                " codebase folder is accepted.",
+                fg=typer.colors.GREEN,
+            )
         else:
             root = Path(source)
             if not root.is_dir():
                 typer.secho(f"Not a folder: {source}", fg=typer.colors.RED, err=True)
                 raise typer.Exit(1)
             _run_ingest(root, token_budget)
+            record_source(
+                str(root.resolve()),
+                default_kb_dir(root),
+                alias=root.resolve().name,
+                kind="local",
+            )
     except ReceiptsError as exc:
         typer.secho(str(exc), fg=typer.colors.RED, err=True)
         raise typer.Exit(1) from exc
 
 
-def _run_ingest(root: Path, token_budget: int) -> None:
+def _run_ingest(
+    root: Path,
+    token_budget: int | None,
+    *,
+    kb_dir: Path | None = None,
+    source_label: str | None = None,
+) -> None:
     from receipts.ingest import artifact_extractor, scanner, secrets_scanner
 
     result = scanner.scan(root)
@@ -241,14 +350,29 @@ def _run_ingest(root: Path, token_budget: int) -> None:
         root, result.files, token_budget=token_budget
     )
     typer.echo("")
+    budget_label = (
+        f"auto {extraction.budget:,}"
+        if extraction.auto_budget
+        else f"{extraction.budget:,}"
+    )
     typer.echo(
         f"Extracted {len(extraction.artifacts)} artifact(s), "
-        f"~{extraction.used_tokens} tokens (budget {token_budget})."
+        f"~{extraction.used_tokens:,} tokens (budget {budget_label})."
     )
     if extraction.dropped_over_budget:
+        by_dir = ", ".join(
+            f"{d}/ {n}"
+            for d, n in sorted(extraction.dropped_by_dir.items(), key=lambda kv: -kv[1])
+        )
         typer.secho(
-            f"  {extraction.dropped_over_budget} artifact(s) dropped because the"
-            " token budget ran out - raise --token-budget to include them.",
+            f"  {extraction.dropped_over_budget} artifact(s)"
+            f" (~{extraction.dropped_tokens:,} tokens) dropped over budget:"
+            f" {by_dir}.",
+            fg=typer.colors.YELLOW,
+        )
+        typer.secho(
+            f"  Corpus is ~{extraction.corpus_tokens:,} tokens — raise --budget"
+            " to include everything.",
             fg=typer.colors.YELLOW,
         )
     if extraction.redaction_count:
@@ -257,11 +381,21 @@ def _run_ingest(root: Path, token_budget: int) -> None:
             " artifact content."
         )
 
-    _store_in_kb(root, extraction.artifacts)
+    _store_in_kb(root, extraction.artifacts, kb_dir=kb_dir, source_label=source_label)
 
 
-def _store_in_kb(root: Path, artifacts: list) -> None:
-    """Embed artifacts and store in the knowledge base."""
+def _store_in_kb(
+    root: Path,
+    artifacts: list,
+    *,
+    kb_dir: Path | None = None,
+    source_label: str | None = None,
+) -> None:
+    """Embed artifacts and store in the knowledge base.
+
+    ``kb_dir``/``source_label`` override the path-derived defaults — used by
+    remote ingests so the KB is keyed by the URL, not the temp clone dir.
+    """
     if not artifacts:
         typer.echo("No artifacts to store in the knowledge base.")
         return
@@ -283,23 +417,98 @@ def _store_in_kb(root: Path, artifacts: list) -> None:
         )
         return
 
-    kb_dir = default_kb_dir(root)
+    import time
+
+    kb_dir = kb_dir or default_kb_dir(root)
     kb = KnowledgeBase(kb_dir)
-    kb.clear()
+    source_label = source_label or root.resolve().name
+
+    # --- Phase 22C: corpus-level artifacts (zero LLM, always on) ---
+    from receipts.verify.summaries import (
+        build_facts_artifact,
+        build_hierarchical_summaries,
+        build_import_map_artifact,
+        summaries_enabled,
+    )
+
+    artifacts = list(artifacts)
+    facts_art = build_facts_artifact(root)
+    if facts_art is not None:
+        artifacts.append(facts_art)
+    import_art = build_import_map_artifact(artifacts)
+    if import_art is not None:
+        artifacts.append(import_art)
+
+    # --- Phase 22C: hierarchical summaries (LLM, opt-in, cached) ---
+    if summaries_enabled():
+        typer.echo("")
+        typer.echo("Building hierarchical summaries (RECEIPTS_SUMMARIES=1) ...")
+
+        def _sum_progress(done: int, total: int) -> None:
+            if done % 25 == 0 or done == total:
+                typer.echo(f"  summarized {done}/{total} file(s)")
+
+        summary_arts = build_hierarchical_summaries(
+            artifacts,
+            provider,
+            cache_path=kb_dir / "summary_cache.json",
+            on_progress=_sum_progress,
+        )
+        typer.echo(f"  {len(summary_arts)} summary artifact(s) added")
+        artifacts.extend(summary_arts)
+
+    # --- Phase 22B: contextual chunk enrichment (LLM, opt-in, cached) ---
+    from receipts.verify.enrich import contextualize_artifacts, enrich_enabled
+
+    if enrich_enabled():
+        typer.echo("")
+        typer.echo("Enriching chunks with context lines (RECEIPTS_ENRICH=1) ...")
+
+        def _enrich_progress(done: int, total: int) -> None:
+            if done % 25 == 0 or done == total:
+                typer.echo(f"  contextualized {done}/{total}")
+
+        artifacts, new_lines = contextualize_artifacts(
+            artifacts,
+            provider,
+            cache_path=kb_dir / "enrich_cache.json",
+            on_progress=_enrich_progress,
+        )
+        typer.echo(
+            f"  {new_lines} context line(s) generated,"
+            f" {len(artifacts) - new_lines} from cache/skipped"
+        )
+
     typer.echo("")
-    typer.echo(f"Embedding {len(artifacts)} artifact(s) via '{provider.name}' ...")
+    typer.echo(
+        f"Syncing {len(artifacts)} artifact(s) into the knowledge base"
+        f" via '{provider.name}' ..."
+    )
     if provider.name == "gemini":
         typer.echo(
             "  (free-tier quota pacing may pause between batches — this can"
             " take a few minutes for large codebases)"
         )
 
-    def _progress(done: int, total: int) -> None:
-        typer.echo(f"  embedded {done}/{total}")
+    start_time = time.monotonic()
 
-    stored = kb.add_artifacts(artifacts, provider, on_progress=_progress)
+    def _progress(done: int, total: int) -> None:
+        elapsed = time.monotonic() - start_time
+        if 0 < done < total:
+            eta = elapsed / done * (total - done)
+            typer.echo(
+                f"  embedded {done}/{total} — ETA {int(eta // 60)}:{int(eta % 60):02d}"
+            )
+        else:
+            typer.echo(f"  embedded {done}/{total}")
+
+    stats = kb.sync_artifacts(
+        artifacts, provider, source=source_label, on_progress=_progress
+    )
     typer.secho(
-        f"Knowledge base: {stored} artifact(s) stored in {kb_dir}",
+        f"Knowledge base: {stats.added} new, {stats.changed} changed,"
+        f" {stats.unchanged} unchanged (embedding skipped),"
+        f" {stats.removed} stale removed — {kb.count()} artifact(s) in {kb_dir}",
         fg=typer.colors.GREEN,
     )
 
@@ -376,14 +585,20 @@ def verify(
     resume: str = typer.Argument(..., help="Path to the .tex resume file."),
     source: str | None = typer.Argument(
         None,
-        help="Local folder of the codebase (must have been ingested)."
-        " Optional when --map is used.",
+        help="Codebase to verify against: a local folder, a git URL, or a"
+        " manifest alias (must have been ingested). Optional when --map"
+        " is used.",
     ),
     rewrite: bool = typer.Option(
         False, "--rewrite", help="Propose rewrites for weak bullets."
     ),
     jd: str | None = typer.Option(
         None, "--jd", help="Path to a job description text file for gap analysis."
+    ),
+    jd_url: str | None = typer.Option(
+        None,
+        "--jd-url",
+        help="Fetch the job description from a URL instead of a file.",
     ),
     threshold: float = typer.Option(
         0.5, "--threshold", help="Cosine distance threshold for evidence relevance."
@@ -406,9 +621,10 @@ def verify(
     kb_map: list[str] | None = typer.Option(
         None,
         "--map",
-        help="Map a resume entry to its own ingested codebase, repeatable:"
-        ' --map "one more light=./oml" --map "receipts=./receipts".'
-        " Skills claims check across ALL mapped codebases.",
+        help="Map a resume entry to its own ingested codebase (folder, git"
+        ' URL, or alias), repeatable: --map "one more light=./oml"'
+        ' --map "x-iq=owner/repo". Skills claims check across ALL mapped'
+        " codebases.",
     ),
 ) -> None:
     """Verify resume claims against the ingested knowledge base."""
@@ -417,7 +633,7 @@ def verify(
         if kb_map:
             from receipts.verify.router import parse_map_options
 
-            kb_maps = parse_map_options(kb_map)
+            kb_maps = parse_map_options(kb_map, resolve=_resolve_kb_source)
 
         if kb_maps and not entry and not scope_all:
             # Scope to the mapped entries (+ skills) — the picker would be
@@ -437,9 +653,9 @@ def verify(
 
         _run_verify(
             Path(resume),
-            Path(source) if source else None,
+            source,
             rewrite,
-            jd,
+            _resolve_jd(jd, jd_url),
             threshold,
             section,
             entries,
@@ -452,7 +668,7 @@ def verify(
 
 def _run_verify(
     resume_path: Path,
-    source_path: Path | None,
+    source_spec: str | Path | None,
     do_rewrite: bool,
     jd_path: str | None,
     threshold: float,
@@ -465,7 +681,7 @@ def _run_verify(
     from receipts.llm.factory import get_provider
     from receipts.resume.claim_extractor import extract_claims
     from receipts.resume.tex_parser import parse_file
-    from receipts.verify.kb import KnowledgeBase, default_kb_dir
+    from receipts.verify.kb import KnowledgeBase
     from receipts.verify.verifier import verify_claims
 
     if not resume_path.is_file():
@@ -478,7 +694,7 @@ def _run_verify(
         from receipts.verify.router import KBRouter
 
         for m in kb_maps:
-            if not m.source_path.is_dir():
+            if m.kb_dir is None and not m.source_path.is_dir():
                 typer.secho(
                     f"Mapped folder not found: {m.source_path}",
                     fg=typer.colors.RED,
@@ -489,10 +705,10 @@ def _run_verify(
         router = KBRouter(kb_maps)
         empty = router.empty_sources()
         if empty:
-            for path in empty:
+            for label in empty:
                 typer.secho(
-                    f"No knowledge base for {path} — run"
-                    f" 'receipts ingest {path}' first.",
+                    f"No knowledge base for {label} — run"
+                    f" 'receipts ingest {label}' first.",
                     fg=typer.colors.RED,
                     err=True,
                 )
@@ -500,22 +716,23 @@ def _run_verify(
 
         typer.echo("Entry → codebase mapping:")
         for m in kb_maps:
-            typer.echo(f'  "{m.entry_filter}" → {m.source_path}')
+            typer.echo(f'  "{m.entry_filter}" → {m.display_label}')
         typer.echo("  (skills claims check across all mapped codebases)")
     else:
-        if source_path is None or not source_path.is_dir():
+        if source_spec is None:
             typer.secho(
-                f"Source folder not found: {source_path}",
+                "Provide a codebase (folder, git URL, or alias) or use --map.",
                 fg=typer.colors.RED,
                 err=True,
             )
             raise typer.Exit(1)
 
-        kb_dir = default_kb_dir(source_path)
+        kb_dir, source_label = _resolve_kb_source(str(source_spec))
         kb = KnowledgeBase(kb_dir)
         if kb.count() == 0:
             typer.secho(
-                "Knowledge base is empty. Run 'receipts ingest' first.",
+                f"Knowledge base for '{source_label}' is empty."
+                " Run 'receipts ingest' first.",
                 fg=typer.colors.RED,
                 err=True,
             )
@@ -664,7 +881,9 @@ def _run_keyword_gap(jd_path: Path, resume, kb, provider, threshold: float) -> N
 def tui(
     resume: str = typer.Argument(..., help="Path to the .tex resume file."),
     source: str = typer.Argument(
-        ..., help="Local folder of the codebase (must have been ingested)."
+        ...,
+        help="Codebase: local folder, git URL, or manifest alias"
+        " (must have been ingested).",
     ),
     threshold: float = typer.Option(
         0.5, "--threshold", help="Cosine distance threshold for evidence relevance."
@@ -687,15 +906,14 @@ def tui(
 ) -> None:
     """Launch the interactive TUI for resume verification."""
     resume_path = Path(resume)
-    source_path = Path(source)
     if not resume_path.is_file():
         typer.secho(f"Resume not found: {resume_path}", fg=typer.colors.RED, err=True)
         raise typer.Exit(1)
-    if not source_path.is_dir():
-        typer.secho(
-            f"Source folder not found: {source_path}", fg=typer.colors.RED, err=True
-        )
-        raise typer.Exit(1)
+    try:
+        kb_dir, _ = _resolve_kb_source(source)
+    except ReceiptsError as exc:
+        typer.secho(str(exc), fg=typer.colors.RED, err=True)
+        raise typer.Exit(1) from exc
 
     entries = _resolve_entries(resume_path, section, entry, scope_all)
 
@@ -703,10 +921,11 @@ def tui(
 
     tui_app = ReceiptsApp(
         resume_path,
-        source_path,
+        Path(source),
         threshold=threshold,
         sections=section,
         entries=entries,
+        kb_dir=kb_dir,
     )
     tui_app.run()
 
@@ -770,35 +989,35 @@ def ama(
     entries = _resolve_entries(Path(resume), section, entry, scope_all)
     if use_tui:
         resume_path = Path(resume)
-        source_path = Path(source)
         if not resume_path.is_file():
             typer.secho(
                 f"Resume not found: {resume_path}", fg=typer.colors.RED, err=True
             )
             raise typer.Exit(1)
-        if not source_path.is_dir():
-            typer.secho(
-                f"Source folder not found: {source_path}", fg=typer.colors.RED, err=True
-            )
-            raise typer.Exit(1)
+        try:
+            kb_dir, _ = _resolve_kb_source(source)
+        except ReceiptsError as exc:
+            typer.secho(str(exc), fg=typer.colors.RED, err=True)
+            raise typer.Exit(1) from exc
         from receipts.tui.ama_app import AmaApp
 
         ama_tui = AmaApp(
             resume_path,
-            source_path,
+            Path(source),
             n_rounds=rounds,
             threshold=threshold,
             sections=section,
             entries=entries,
             style=style,
             save_session=save,
+            kb_dir=kb_dir,
         )
         ama_tui.run()
         return
     try:
         _run_ama(
             Path(resume),
-            Path(source),
+            source,
             rounds,
             threshold,
             section,
@@ -837,7 +1056,7 @@ def _save_ama_session(rounds: list, resume_name: str, source: str) -> None:
 
 def _run_ama(
     resume_path: Path,
-    source_path: Path,
+    source_spec: str | Path,
     n_rounds: int,
     threshold: float,
     sections: list[str] | None = None,
@@ -850,6 +1069,7 @@ def _run_ama(
         InterviewRound,
         assess_answer,
         generate_follow_up,
+        generate_model_answer,
         generate_question,
         generate_summary,
         select_bullets,
@@ -858,7 +1078,7 @@ def _run_ama(
     from receipts.llm.factory import get_provider
     from receipts.resume.claim_extractor import extract_claims
     from receipts.resume.tex_parser import parse_file
-    from receipts.verify.kb import KnowledgeBase, default_kb_dir
+    from receipts.verify.kb import KnowledgeBase
     from receipts.verify.verifier import verify_claims
 
     if not resume_path.is_file():
@@ -868,19 +1088,13 @@ def _run_ama(
             err=True,
         )
         raise typer.Exit(1)
-    if not source_path.is_dir():
-        typer.secho(
-            f"Source folder not found: {source_path}",
-            fg=typer.colors.RED,
-            err=True,
-        )
-        raise typer.Exit(1)
 
-    kb_dir = default_kb_dir(source_path)
+    kb_dir, source_label = _resolve_kb_source(str(source_spec))
     kb = KnowledgeBase(kb_dir)
     if kb.count() == 0:
         typer.secho(
-            "Knowledge base is empty. Run 'receipts ingest' first.",
+            f"Knowledge base for '{source_label}' is empty."
+            " Run 'receipts ingest' first.",
             fg=typer.colors.RED,
             err=True,
         )
@@ -951,6 +1165,11 @@ def _run_ama(
         )
         typer.echo("")
 
+        model_answer, ma_comp = generate_model_answer(result, question, provider)
+        typer.secho("  A strong, honest answer:", fg=typer.colors.BLUE, bold=True)
+        typer.echo(f"  {model_answer}")
+        typer.echo("")
+
         interview_rounds.append(
             InterviewRound(
                 bullet_text=result.claim.bullet_text,
@@ -963,7 +1182,8 @@ def _run_ama(
                 follow_up_answer=fu_answer,
                 held_up=held_up,
                 assessment=assessment,
-                completions=[q_comp, fu_comp, a_comp],
+                model_answer=model_answer,
+                completions=[q_comp, fu_comp, a_comp, ma_comp],
             )
         )
 
@@ -989,7 +1209,7 @@ def _run_ama(
     typer.echo(summary.overall)
 
     if save:
-        _save_ama_session(interview_rounds, resume.name, str(source_path))
+        _save_ama_session(interview_rounds, resume.name, source_label)
 
 
 @app.command()
@@ -1032,6 +1252,11 @@ def rewrite(
         "--jd",
         help="Path to a job description text file for ATS-aware rewriting.",
     ),
+    jd_url: str | None = typer.Option(
+        None,
+        "--jd-url",
+        help="Fetch the job description from a URL instead of a file.",
+    ),
     use_tui: bool = typer.Option(
         False,
         "--tui",
@@ -1040,7 +1265,21 @@ def rewrite(
 ) -> None:
     """Verify claims and generate an optimized .tex resume with rewritten bullets."""
     entries = _resolve_entries(Path(resume), section, entry, scope_all)
+    try:
+        jd = _resolve_jd(jd, jd_url)
+    except ReceiptsError as exc:
+        typer.secho(str(exc), fg=typer.colors.RED, err=True)
+        raise typer.Exit(1) from exc
+
     if use_tui:
+        if not Path(source).is_dir():
+            typer.secho(
+                "rewrite --tui needs a local folder (it mines code metrics"
+                " on screen). Clone the repo first, or drop --tui.",
+                fg=typer.colors.RED,
+                err=True,
+            )
+            raise typer.Exit(1)
         from receipts.tui.rewrite_app import RewriteApp
 
         rw_app = RewriteApp(
@@ -1056,16 +1295,53 @@ def rewrite(
         rw_app.run()
         return
     try:
-        _run_rewrite_pipeline(
-            Path(resume),
-            Path(source),
-            output,
-            threshold,
-            section,
-            compile_pdf,
-            jd,
-            entries,
+        from receipts.ingest.git_source import (
+            cloned_repo,
+            kb_dir_for_url,
+            looks_like_git_url,
         )
+        from receipts.ingest.manifest import lookup_source
+
+        spec = source
+        if not looks_like_git_url(spec) and not Path(spec).is_dir():
+            # Alias: local aliases resolve to their folder; remote aliases
+            # resolve to their canonical URL for a fresh clone.
+            record = lookup_source(spec)
+            if record is not None and record.kind == "local":
+                spec = record.source
+            elif record is not None and record.kind == "remote":
+                spec = f"https://{record.source}"
+            else:
+                _resolve_kb_source(spec)  # raises the friendly unknown-source error
+
+        if looks_like_git_url(spec):
+            # Rewriting mines the working tree and git history, so remote
+            # sources are cloned in full — the KB stays keyed by the URL.
+            kb_dir = kb_dir_for_url(spec)
+            typer.echo(f"Cloning {spec} (full history, for git evidence) ...")
+            with cloned_repo(spec, full_history=True) as root:
+                _run_rewrite_pipeline(
+                    Path(resume),
+                    root,
+                    output,
+                    threshold,
+                    section,
+                    compile_pdf,
+                    jd,
+                    entries,
+                    kb_dir=kb_dir,
+                )
+        else:
+            _run_rewrite_pipeline(
+                Path(resume),
+                Path(spec),
+                output,
+                threshold,
+                section,
+                compile_pdf,
+                jd,
+                entries,
+            )
     except ReceiptsError as exc:
         typer.secho(str(exc), fg=typer.colors.RED, err=True)
         raise typer.Exit(1) from exc
@@ -1080,6 +1356,8 @@ def _run_rewrite_pipeline(
     compile_pdf: bool,
     jd_path_str: str | None,
     entries: list[str] | None = None,
+    *,
+    kb_dir: Path | None = None,
 ) -> None:
     from receipts.config import load_settings
     from receipts.llm.factory import get_provider
@@ -1105,7 +1383,7 @@ def _run_rewrite_pipeline(
         )
         raise typer.Exit(1)
 
-    kb_dir = default_kb_dir(source_path)
+    kb_dir = kb_dir or default_kb_dir(source_path)
     kb = KnowledgeBase(kb_dir)
     if kb.count() == 0:
         typer.secho(
@@ -1270,7 +1548,15 @@ def _run_rewrite_pipeline(
 @app.command()
 def score(
     resume: str = typer.Argument(..., help="Path to the .tex resume file."),
-    jd: str = typer.Argument(..., help="Path to a job description text file."),
+    jd: str | None = typer.Argument(
+        None,
+        help="Path to a job description text file (or use --jd-url).",
+    ),
+    jd_url: str | None = typer.Option(
+        None,
+        "--jd-url",
+        help="Fetch the job description from a URL instead of a file.",
+    ),
     compare: str | None = typer.Option(
         None,
         "--compare",
@@ -1289,6 +1575,16 @@ def score(
     ),
 ) -> None:
     """Score a resume against a job description (ATS scoring engine)."""
+    try:
+        if jd is None and jd_url is None:
+            raise ReceiptsError(
+                "Provide a JD: a text-file path, or --jd-url <posting url>."
+            )
+        jd = _resolve_jd(jd, jd_url)
+    except ReceiptsError as exc:
+        typer.secho(str(exc), fg=typer.colors.RED, err=True)
+        raise typer.Exit(1) from exc
+
     if use_tui:
         from receipts.tui.score_app import ScoreApp
 
@@ -1430,7 +1726,7 @@ def dossier(
             ).run()
             return
         written = _run_dossier(
-            Path(resume), Path(source), output, threshold, section, entries
+            Path(resume), source, output, threshold, section, entries
         )
         if pdf and written is not None:
             from receipts.export import export_markdown_pdf
@@ -1449,7 +1745,7 @@ def dossier(
 
 def _run_dossier(
     resume_path: Path,
-    source_path: Path,
+    source_spec: str | Path,
     output_str: str | None,
     threshold: float,
     sections: list[str] | None,
@@ -1463,23 +1759,19 @@ def _run_dossier(
     from receipts.prep.readiness import ReadinessStore
     from receipts.resume.claim_extractor import extract_claims
     from receipts.resume.tex_parser import parse_file
-    from receipts.verify.kb import KnowledgeBase, default_kb_dir
+    from receipts.verify.kb import KnowledgeBase
     from receipts.verify.verifier import verify_claims
 
     if not resume_path.is_file():
         typer.secho(f"Resume not found: {resume_path}", fg=typer.colors.RED, err=True)
         raise typer.Exit(1)
-    if not source_path.is_dir():
-        typer.secho(
-            f"Source folder not found: {source_path}", fg=typer.colors.RED, err=True
-        )
-        raise typer.Exit(1)
 
-    kb_dir = default_kb_dir(source_path)
+    kb_dir, source_label = _resolve_kb_source(str(source_spec))
     kb = KnowledgeBase(kb_dir)
     if kb.count() == 0:
         typer.secho(
-            "Knowledge base is empty. Run 'receipts ingest' first.",
+            f"Knowledge base for '{source_label}' is empty."
+            " Run 'receipts ingest' first.",
             fg=typer.colors.RED,
             err=True,
         )
@@ -1524,7 +1816,7 @@ def _run_dossier(
     doc = render_markdown(
         entries_built,
         resume_name=resume.name,
-        source_name=source_path.name,
+        source_name=source_label,
         generated=date.today().isoformat(),
     )
 
@@ -1545,8 +1837,18 @@ def _run_dossier(
 
 
 @app.command()
-def readiness() -> None:
+def readiness(
+    use_tui: bool = typer.Option(
+        False, "--tui", help="Open the readiness screen in the TUI hub."
+    ),
+) -> None:
     """Show mock-interview readiness — trends across saved AMA sessions."""
+    if use_tui:
+        from receipts.tui.hub import HubApp
+
+        HubApp(start="readiness").run()
+        return
+
     from datetime import datetime
 
     from receipts.prep.readiness import ReadinessStore, readiness_delta
@@ -1612,6 +1914,11 @@ def readiness() -> None:
         for spot in weak_spots:
             typer.echo(f"    - {spot.bullet_text[:70]}")
             typer.echo(f"      {spot.assessment[:90]}")
+            if spot.model_answer:
+                typer.secho(
+                    f"      → Better answer: {spot.model_answer[:110]}",
+                    fg=typer.colors.BLUE,
+                )
 
 
 @app.command()
@@ -1656,20 +1963,40 @@ def ledger(
     session: bool = typer.Option(
         False,
         "--session",
-        help="Show only the current session (not lifetime totals).",
+        help="Show only the most recent session (not lifetime totals).",
+    ),
+    use_tui: bool = typer.Option(
+        False, "--tui", help="Open the ledger screen in the TUI hub."
     ),
 ) -> None:
     """Show the token/cost ledger — lifetime totals by default."""
+    if use_tui:
+        from receipts.tui.hub import HubApp
+
+        HubApp(start="ledger").run()
+        return
+
     from receipts.ledger.token_ledger import TokenLedger
 
     tl = TokenLedger()
     try:
+        latest = tl.last_session_summary() if session else None
         lt = tl.lifetime_summary()
     finally:
         tl.close()
 
     if lt.call_count == 0:
         typer.echo("No LLM calls recorded yet. Run a command first.")
+        return
+
+    if session:
+        # latest can't be None here: lifetime has calls, so a session exists.
+        typer.secho("Most recent session", bold=True)
+        typer.echo(f"  Session id:    {latest.session_id}")
+        typer.echo(f"  LLM calls:     {latest.call_count}")
+        typer.echo(f"  Input tokens:  {latest.total_input:,}")
+        typer.echo(f"  Output tokens: {latest.total_output:,}")
+        typer.echo(f"  Est. cost:     ${latest.total_cost:.4f}")
         return
 
     typer.secho("Lifetime token ledger", bold=True)
@@ -1683,9 +2010,9 @@ def ledger(
 @app.command()
 def dashboard() -> None:
     """One-screen TUI: provider status, token spend, interview readiness."""
-    from receipts.tui.dashboard_app import DashboardApp
+    from receipts.tui.hub import HubApp
 
-    DashboardApp().run()
+    HubApp(start="dashboard").run()
 
 
 @app.command(name="interactive")

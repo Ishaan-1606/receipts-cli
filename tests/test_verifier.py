@@ -263,3 +263,39 @@ def test_project_claims_unchanged_behavior(tmp_path):
 
     assert result.verdict == "unsupported"
     assert not result.llm_used
+
+
+class _PoisonedKB:
+    """Fails the test if verification ever retrieves from it."""
+
+    def search(self, *args, **kwargs):
+        raise AssertionError("education/cert contextual claims must never hit the KB")
+
+    def count(self):
+        return 100_000  # a huge corpus must not change the short-circuit
+
+
+def test_education_short_circuits_before_retrieval_at_any_scale():
+    """Phase 18D: non-code sections stay honest no matter how big the KB is.
+
+    The plausible short-circuit must fire BEFORE any retrieval — a larger
+    corpus can never fabricate evidence for education/certification claims.
+    """
+    provider = FakeProvider()
+    claim = Claim(
+        section="Education",
+        entry_heading="VIT Chennai",
+        bullet_text="B.Tech Computer Science | CGPA: 9.1",
+        claim_type="contextual",
+        value="B.Tech Computer Science | CGPA: 9.1",
+        snippet="B.Tech Computer Science | CGPA: 9.1",
+        section_type="education",
+    )
+
+    result = verify_claim(claim, _PoisonedKB(), provider)
+
+    assert result.verdict == "plausible"
+    assert not result.llm_used
+    assert result.evidence == []
+    # And no LLM call happened either — plausible must cost zero tokens.
+    assert not [c for c in provider.calls if c.kind == "complete"]

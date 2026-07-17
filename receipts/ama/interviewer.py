@@ -152,6 +152,42 @@ if imperfect. Set it to false if the answer is vague, evasive, or \
 contradicts the claim.
 """
 
+_MODEL_ANSWER_SYSTEM = """\
+You are an interview coach. Given a resume bullet, an interview question \
+just asked about it, and the actual code evidence from the candidate's \
+codebase, write the answer the candidate SHOULD give.
+
+Rules:
+- 3-5 sentences, first person, spoken the way a candidate would in a real \
+  interview — not a written essay.
+- Ground every claim ONLY in the provided evidence. Reference the specific \
+  files, functions, or patterns shown. Never invent numbers, files, or \
+  capabilities that aren't in the evidence.
+- If the evidence only partially supports the bullet, answer honestly about \
+  what the code actually shows rather than overclaiming.
+
+Respond in JSON: {"model_answer": "the answer here"}
+"""
+
+_MODEL_ANSWER_NO_EVIDENCE_SYSTEM = """\
+You are an interview coach. A resume bullet was just asked about in an \
+interview, but there is NO code evidence in the candidate's ingested \
+codebase to back it up — the claim may be about a private repo, a \
+non-code achievement, or something that simply cannot be proven from code.
+
+Write the answer the candidate should give: honest, specific where they \
+legitimately can be, framed so they show real understanding WITHOUT \
+fabricating evidence or numbers they cannot support.
+
+Rules:
+- 3-5 sentences, first person, conversational.
+- Do NOT invent metrics, file names, or specifics that weren't in the bullet.
+- Show how to speak to the claim credibly and honestly, acknowledging the \
+  limits of what can be demonstrated.
+
+Respond in JSON: {"model_answer": "the answer here"}
+"""
+
 _SUMMARY_SYSTEM = """\
 You are wrapping up a mock interview. Given the rounds of Q&A and \
 assessments, write a brief summary.
@@ -175,6 +211,7 @@ class InterviewRound:
     follow_up_answer: str
     held_up: bool
     assessment: str
+    model_answer: str = ""
     completions: list[CompletionResult] = field(default_factory=list)
 
 
@@ -293,6 +330,51 @@ def assess_answer(
         held_up = False
         assessment = completion.text[:200]
     return held_up, assessment, completion
+
+
+def generate_model_answer(
+    result: VerificationResult,
+    question: str,
+    provider: LLMProvider,
+) -> tuple[str, CompletionResult]:
+    """Generate the strong, honest answer the candidate SHOULD have given.
+
+    Grounded ONLY in the round's retrieved code evidence. When the bullet has
+    no evidence behind it (unsupported claims, non-code sections), the prompt
+    switches to honest-reframe guidance instead of inventing support — the
+    same honesty constraint the verifier enforces. Evidence chunks are
+    truncated so a large ``SearchResult.code`` block never blows the context
+    of a small local model.
+    """
+    evidence = getattr(result, "evidence", None) or []
+    if evidence:
+        parts = [
+            f"BULLET: {result.claim.bullet_text}",
+            f"QUESTION: {question}",
+            "",
+            "CODE EVIDENCE:",
+        ]
+        for e in evidence[:3]:
+            parts.append(f"--- {e.rel_path} :: {e.name} ---")
+            parts.append(e.code[:1200])
+        user = "\n".join(parts)
+        system = _MODEL_ANSWER_SYSTEM
+    else:
+        user = (
+            f"BULLET: {result.claim.bullet_text}\n"
+            f"QUESTION: {question}\n"
+            f"VERDICT: {result.verdict}\n"
+            f"EXPLANATION: {result.explanation}"
+        )
+        system = _MODEL_ANSWER_NO_EVIDENCE_SYSTEM
+
+    completion = provider.complete(system, user, json_mode=True)
+    try:
+        parsed = parse_json_loose(completion.text)
+        answer = parsed.get("model_answer", completion.text)
+    except (ValueError, json.JSONDecodeError, AttributeError):
+        answer = completion.text
+    return answer, completion
 
 
 def generate_summary(

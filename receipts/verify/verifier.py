@@ -140,6 +140,77 @@ def _build_user_prompt(claim: Claim, evidence: list[SearchResult]) -> str:
     return "\n".join(parts)
 
 
+def _merge_pools(pools: list[list[SearchResult]]) -> list[SearchResult]:
+    """Union result pools, dedupe by artifact, keep each one's best distance."""
+    best: dict[str, SearchResult] = {}
+    for pool in pools:
+        for r in pool:
+            cur = best.get(r.artifact_id)
+            if cur is None or r.distance < cur.distance:
+                best[r.artifact_id] = r
+    return sorted(best.values(), key=lambda r: r.distance)
+
+
+def _retrieve_evidence(
+    query: str,
+    kb: KnowledgeBase,
+    provider: LLMProvider,
+    *,
+    n_results: int,
+    distance_threshold: float,
+) -> list[SearchResult]:
+    """Retrieve threshold-passing evidence for a query.
+
+    The base path is one KB search. Two opt-in upgrades layer on top:
+
+    - 22D (``RECEIPTS_QUERY_EXPANSION=1``): also search 2-3 code-phrased
+      rewrites of the claim plus a HyDE snippet, merge the pools, and — if
+      nothing passes the threshold — reformulate ONCE and retry. Bounded.
+    - 22E (``RECEIPTS_RERANK=1``): over-fetch, let the model reorder the
+      top candidates, keep the best few.
+
+    Every path ends at the same gate: only results whose true semantic
+    distance clears the threshold count as evidence. The upgrades widen
+    the net; they never loosen the mesh.
+    """
+    from receipts.verify.query_expand import (
+        expand_queries,
+        expansion_enabled,
+        hyde_snippet,
+        reformulate,
+    )
+    from receipts.verify.rerank import rerank as _rerank
+    from receipts.verify.rerank import rerank_enabled
+
+    use_expand = expansion_enabled()
+    use_rerank = rerank_enabled()
+    fetch_n = max(n_results * 4, 20) if use_rerank else n_results
+
+    pools = [kb.search(query, provider, n_results=fetch_n)]
+    if use_expand:
+        for q in expand_queries(query, provider):
+            pools.append(kb.search(q, provider, n_results=fetch_n))
+        snippet = hyde_snippet(query, provider)
+        if snippet:
+            pools.append(kb.search(snippet, provider, n_results=fetch_n))
+    merged = _merge_pools(pools)
+
+    if use_rerank and len(merged) > n_results:
+        merged = _rerank(query, merged[:20], provider, keep=n_results)
+    else:
+        merged = merged[:n_results]
+
+    relevant = [r for r in merged if r.distance <= distance_threshold]
+
+    if not relevant and use_expand:
+        # ONE bounded reformulate-and-retry hop — never a loop.
+        retry_q = reformulate(query, provider)
+        if retry_q and retry_q.lower() != query.lower():
+            retry_pool = kb.search(retry_q, provider, n_results=n_results)
+            relevant = [r for r in retry_pool if r.distance <= distance_threshold]
+    return relevant
+
+
 def verify_claim(
     claim: Claim,
     kb: KnowledgeBase,
@@ -167,9 +238,13 @@ def verify_claim(
         )
 
     query = f"{claim.value} {claim.snippet}"
-    results = kb.search(query, provider, n_results=n_results)
-
-    relevant = [r for r in results if r.distance <= distance_threshold]
+    relevant = _retrieve_evidence(
+        query,
+        kb,
+        provider,
+        n_results=n_results,
+        distance_threshold=distance_threshold,
+    )
 
     if not relevant:
         if sec_type == "experience" and claim.claim_type == "contextual":
@@ -394,8 +469,13 @@ def verify_bullet_claims(
     # One KB search covering the bullet and every claim value in it.
     values = " ".join(c.value for c in probe_claims)
     query = f"{probe_claims[0].bullet_text} {values}"
-    search_results = kb.search(query, provider, n_results=n_results)
-    relevant = [r for r in search_results if r.distance <= distance_threshold]
+    relevant = _retrieve_evidence(
+        query,
+        kb,
+        provider,
+        n_results=n_results,
+        distance_threshold=distance_threshold,
+    )
 
     if not relevant:
         for i in probe_indices:

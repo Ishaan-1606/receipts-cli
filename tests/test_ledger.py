@@ -56,6 +56,50 @@ def test_lifetime_summary_spans_sessions(tmp_path: Path) -> None:
     l2.close()
 
 
+def test_last_session_summary_returns_latest(tmp_path: Path) -> None:
+    db = tmp_path / "test.db"
+    l1 = TokenLedger(db_path=db, session_id="s1")
+    l1.log(_completion(input_tokens=100, output_tokens=50))
+    l1.close()
+
+    l2 = TokenLedger(db_path=db, session_id="s2")
+    l2.log(_completion(input_tokens=200, output_tokens=100))
+    l2.log(_completion(input_tokens=10, output_tokens=5))
+    l2.close()
+
+    # A fresh instance (like the `receipts ledger` command) still finds s2.
+    l3 = TokenLedger(db_path=db, session_id="s3")
+    latest = l3.last_session_summary()
+    l3.close()
+
+    assert latest is not None
+    assert latest.session_id == "s2"
+    assert latest.total_input == 210
+    assert latest.total_output == 105
+    assert latest.call_count == 2
+
+
+def test_last_session_summary_empty_db(tmp_path: Path) -> None:
+    ledger = TokenLedger(db_path=tmp_path / "empty.db")
+    assert ledger.last_session_summary() is None
+    ledger.close()
+
+
+def test_model_breakdown_groups_and_sorts(tmp_path: Path) -> None:
+    ledger = TokenLedger(db_path=tmp_path / "test.db", session_id="s1")
+    ledger.log(_completion(model="small", input_tokens=10, output_tokens=5))
+    ledger.log(_completion(model="big", input_tokens=1000, output_tokens=500))
+    ledger.log(_completion(model="small", input_tokens=20, output_tokens=10))
+    rows = ledger.model_breakdown()
+    ledger.close()
+
+    assert [r.model for r in rows] == ["big", "small"]  # heaviest first
+    small = rows[1]
+    assert small.call_count == 2
+    assert small.total_input == 30
+    assert small.total_output == 15
+
+
 def test_empty_ledger_summary(tmp_path: Path) -> None:
     ledger = TokenLedger(db_path=tmp_path / "empty.db")
     lifetime = ledger.lifetime_summary()

@@ -60,6 +60,7 @@ class ReceiptsApp(App):
         threshold: float = 0.5,
         sections: list[str] | None = None,
         entries: list[str] | None = None,
+        kb_dir: Path | None = None,
         **kwargs,
     ) -> None:
         super().__init__(**kwargs)
@@ -68,6 +69,9 @@ class ReceiptsApp(App):
         self.threshold = threshold
         self.sections = sections
         self.entries = entries
+        # Pre-resolved KB dir (git URLs / manifest aliases); None → derive
+        # from source_path like always.
+        self.kb_dir = kb_dir
 
     def compose(self) -> ComposeResult:
         yield Header()
@@ -131,7 +135,7 @@ class ReceiptsApp(App):
             provider.wait_callback = _on_wait
 
         # --- Open KB ---
-        kb_dir = default_kb_dir(self.source_path)
+        kb_dir = self.kb_dir or default_kb_dir(self.source_path)
         kb = KnowledgeBase(kb_dir)
         if kb.count() == 0:
             msg = "Knowledge base is empty. Run 'receipts ingest' first."

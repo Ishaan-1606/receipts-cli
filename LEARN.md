@@ -1441,6 +1441,951 @@ run, where those same claims drowned the report as false "unsupported".
 
 ---
 
+## Phase 16 &mdash; Model Answers Everywhere
+
+<details open>
+<summary><strong>What problem does this solve?</strong></summary>
+
+The mock interview would ask you a question, take your answer, ask a
+follow-up, judge whether you held up &mdash; and then move on. It never
+told you what a *good* answer would have been. You'd walk away knowing you
+fumbled the question about your RAG pipeline, but not what you should have
+said. That's half a study tool: it finds your weak spots but doesn't close
+the loop by teaching you the answer.
+
+The dossier had the same gap in miniature. It listed 2&ndash;3 likely
+questions per bullet but only wrote ONE model answer &mdash; for the first
+question. Questions 2 and 3 were left hanging.
+
+Phase 16 makes the tool actually *teach*: every AMA round reveals a strong,
+honest answer after grading you, that answer gets saved so you can review
+it later, and the dossier writes one grounded answer under every question.
+
+</details>
+
+<details open>
+<summary><strong>How does it work?</strong></summary>
+
+### The reveal (`ama/interviewer.py::generate_model_answer`)
+
+After the interviewer judges your answer, one more LLM call generates the
+answer you *should* have given. The key design choice is where it gets its
+facts: **only from the code evidence already retrieved for that bullet.**
+When you were quizzed on a bullet, the verifier had already pulled the
+most-relevant code chunks from the knowledge base to decide its verdict.
+Those same chunks are still in memory, so the model answer is built from
+them with zero new searching &mdash; and, critically, it can only say what
+the code actually shows.
+
+There are two prompts, and which one fires is the whole point:
+
+- **Evidence exists** &rarr; the answer is grounded in the retrieved code:
+  "I built `create_app()` in `main.py` using FastAPI()." It references real
+  files and functions and is forbidden from inventing numbers or features.
+- **No evidence** (an unsupported claim, or a non-code section like work
+  experience) &rarr; the prompt switches to *honest-reframe* mode: it coaches
+  you to answer credibly **without fabricating** evidence you don't have.
+  It never pretends there's proof where there isn't &mdash; the same honesty
+  rule the verifier lives by.
+
+This is the honesty constraint applied to a new surface. A resume chatbot
+would happily invent an impressive answer for a claim with no backing.
+Receipts refuses: if the code can't prove it, the "model answer" is about
+how to be honest, not how to bluff.
+
+### Persisting it (`prep/readiness.py`)
+
+The reveal is only useful if you can review it later, so the `rounds` table
+in `~/.receipts/readiness.db` gained a `model_answer` column. Now
+`receipts readiness` shows, under each recent stumble, the better answer you
+should have given &mdash; a targeted study list built from your own failures.
+
+The tricky part is that people already have `readiness.db` files from before
+this column existed. Dropping the table would erase their history. Instead
+there's an **additive migration**: on startup the store runs
+`PRAGMA table_info(rounds)`, and if `model_answer` is missing it runs
+`ALTER TABLE ... ADD COLUMN model_answer TEXT NOT NULL DEFAULT ''`. Old
+databases upgrade silently, old rows read the new field as an empty string,
+and nothing is lost.
+
+### The dossier upgrade (`prep/dossier.py`)
+
+The dossier's prompt contract changed from `"model_answer"` (one string) to
+`"model_answers"` (a list, one per question). The renderer now prints each
+answer as an indented blockquote directly beneath its question:
+
+```
+**Questions to expect:**
+1. How did you structure the routers?
+
+   > I used APIRouter per domain, mounted in main.py.
+
+2. Why FastAPI over Flask?
+
+   > FastAPI gives async and Pydantic validation out of the box.
+```
+
+Because a small local model sometimes still returns a single `model_answer`
+or a list of the wrong length, the parser is defensive: it accepts the old
+single-answer shape for back-compat, then pads short lists and trims long
+ones so answers always line up one-to-one with questions.
+
+</details>
+
+<details open>
+<summary><strong>What would happen if this didn't exist?</strong></summary>
+
+You'd have a tool that's very good at telling you you're wrong and useless
+at telling you what's right. In interview prep that's the worst combination
+&mdash; it builds anxiety without building skill. The whole pitch is "drill
+on your actual code"; drilling without an answer key is just a quiz that
+never shows the solutions. Phase 16 is what turns the assessment into
+actual learning.
+
+And the honest-reframe branch is what keeps it from becoming a liar. Without
+it, the easiest way to "give a model answer" for an unsupported claim would
+be to invent one &mdash; which would train you to confidently defend things
+your code doesn't back up. That's the exact failure mode this project exists
+to prevent, so the model-answer feature has to refuse it too.
+
+</details>
+
+<details open>
+<summary><strong>One concrete example</strong></summary>
+
+You're drilled on: *"Led a team of 5 engineers"* (work experience, no
+codebase). You mumble something vague. The interviewer marks it "did not
+hold up." Then:
+
+> **A strong, honest answer:** I coordinated daily standups and split the
+> work across the five of us by feature area &mdash; I owned the API layer
+> while pairing with two juniors on the frontend. I can't point to a commit
+> graph for this since it was a private repo, but I can walk through how we
+> divided ownership and handled blockers.
+
+Notice what it did *not* do: it didn't invent a GitHub contributor count or
+a sprint-velocity metric. There's no code to prove those, so it coaches you
+to speak to the claim honestly instead. Later, `receipts readiness` shows
+that same answer under the stumble so you can rehearse it.
+
+</details>
+
+<details>
+<summary><strong>New terms</strong></summary>
+
+| Term | Definition |
+|------|-----------|
+| **Additive migration** | Upgrading a database's shape by only *adding* to it (a new column with a default), so existing data and older code keep working. The opposite of a destructive migration that drops or rewrites data. |
+| **Honest-reframe** | The fallback the model-answer generator uses when there's no evidence: coach the candidate to answer credibly without fabricating proof, rather than inventing an impressive-sounding lie. |
+| **Grounding** | Restricting what the model may claim to only what's in the provided evidence &mdash; the model answer can cite `main.py` because that chunk was retrieved, and cannot cite anything that wasn't. |
+
+</details>
+
+---
+
+## Phase 17 &mdash; The Complete Slash-Command Palette
+
+<details open>
+<summary><strong>What problem does this solve?</strong></summary>
+
+The interactive REPL (`receipts interactive`) is the forgiving front door
+for people who don't want to memorize CLI flags &mdash; but it only covered
+about two-thirds of the tool. Six commands (`check`, `setup`, `tui`,
+`export`, `ledger`, `dashboard`) existed *only* as CLI invocations. Worse,
+typing `/check` in the REPL fuzzy-matched to `check-resume` (an alias of
+/verify) and started a completely different flow than the CLI's `check`
+&mdash; the same word meant two different things depending on which door
+you walked in through. Phase 17 closes the gap: every CLI subcommand now
+has a slash equivalent, so the REPL is a complete interface, not a sampler.
+
+</details>
+
+<details open>
+<summary><strong>How does it work?</strong></summary>
+
+### Same pattern, six more commands (`interactive/repl.py`)
+
+Each new command is one `@_register(name, aliases, help_text)` decorated
+handler &mdash; the exact registry pattern the existing ten used. The
+handlers gather inputs with the existing `_prompt*` helpers and then call
+the *same backend functions the CLI calls*, so there is exactly one
+implementation of each behavior with two doors into it:
+
+- **/check** (`c`) &mdash; provider connectivity check. Because "check" is
+  now an exact registry key, it no longer fuzzy-falls into `check-resume`.
+- **/setup** (`init`, `configure`) &mdash; runs the first-time wizard;
+  Ctrl-C mid-wizard prints "Setup cancelled" instead of crashing the REPL.
+- **/tui** (`t`) &mdash; prompts resume + codebase, then launches the
+  Textual verify app, reusing the CLI's own entry picker so you get the
+  same "which entries match this codebase?" list.
+- **/export** (`e`, `pdf`) &mdash; converts a `.md` or `.tex` to PDF. Takes
+  the path inline too: `/export dossier.md`.
+- **/ledger** (`l`, `tokens`, `spend`) &mdash; asks "lifetime or last
+  session?" and shows the corresponding totals.
+- **/dashboard** (`dash`) &mdash; launches the one-screen status TUI.
+
+One subtlety: typer command functions can't always be called like normal
+Python functions. Their parameter defaults are `OptionInfo` marker objects
+that typer resolves only when invoked through the CLI parser. Call
+`export("file.md")` naively and `output` would be an `OptionInfo`, not
+`None`. The REPL handlers therefore pass **every** parameter explicitly.
+
+### The bug this phase flushed out
+
+Wiring /ledger exposed that the CLI's `--session` flag was declared but
+**never read** &mdash; `receipts ledger --session` silently showed lifetime
+totals. The fix needed a design decision: "current session" is meaningless
+in a fresh process (each CLI run IS its own session, so the current one is
+always empty). The useful question is *"what did my last run cost?"* &mdash;
+so `TokenLedger` gained `last_session_summary()`, which finds the most
+recent session id in the database and aggregates just its rows. Both the
+CLI flag and /ledger now share it.
+
+### Honesty in the small things
+
+The REPL hardcodes the evidence threshold at 0.5 where the CLI exposes
+`--threshold`. Phase 17 keeps the default (right for beginners) but stops
+hiding it: /help now says so and points at the CLI flag. A tool whose whole
+pitch is honesty shouldn't have silent knobs.
+
+</details>
+
+<details open>
+<summary><strong>What would happen if this didn't exist?</strong></summary>
+
+Two interfaces that each cover part of the tool are worse than one that
+covers all of it &mdash; users have to remember which door has which room.
+The /check collision was the sharp edge: a user typing the same command
+name got a connectivity check in one interface and a resume verification
+in the other. And the dead `--session` flag is the kind of thing that
+erodes trust in everything else the tool prints: if `--session` silently
+lies, why believe the verdicts?
+
+</details>
+
+<details open>
+<summary><strong>One concrete example</strong></summary>
+
+A scripted REPL session, straight from the smoke test:
+
+```
+receipts> /check
+Configured provider: ollama
+Chat model:  gpt-oss:20b
+OK - provider 'ollama' is ready.
+
+receipts> /ledger        (answering "s" for last session)
+Most recent session
+  Session id:    74d7c222f8e6
+  LLM calls:     42
+  Input tokens:  45,977
+
+receipts> /export dossier.md
+PDF written: dossier.pdf (via xhtml2pdf)
+
+receipts> /legder        (typo!)
+  Lifetime or last session? (l/s):
+```
+
+Note the last line: `/legder` isn't a command, but the fuzzy matcher
+(difflib, cutoff 0.5) resolved it to /ledger and just ran it &mdash; the
+"forgiving on typos" promise from Phase 11, now covering every command.
+
+</details>
+
+<details>
+<summary><strong>New terms</strong></summary>
+
+| Term | Definition |
+|------|-----------|
+| **OptionInfo** | The placeholder object typer stores as a parameter default. The CLI parser swaps it for the real value at invocation; calling the function directly from Python leaves it in place, which is why the REPL passes every argument explicitly. |
+| **Fuzzy matching** | Resolving near-miss input ("legder") to the closest known command using string similarity (difflib) instead of failing with "unknown command". |
+
+</details>
+
+---
+
+## Phase 18 &mdash; Scale Provisioning: Large Multi-Source Knowledge Bases
+
+<details open>
+<summary><strong>What problem does this solve?</strong></summary>
+
+Everything so far was tuned on a ~330-artifact corpus from one project. A
+real user ingests more: several project repos, a work-experience codebase,
+whatever they can point the tool at &mdash; and the knowledge base crosses
+1,000 artifacts. Three things degrade at that scale, and none of them is
+the vector store (Chroma handles millions of vectors; the RAG design means
+the LLM only ever sees the top few retrieved chunks regardless of corpus
+size):
+
+1. **The ingest budget was dumb.** A fixed 100k-token cap, spent greedily
+   in directory-walk order &mdash; alphabetically early files ate the budget
+   and whatever came later got dropped. Measured on one-more-light: the old
+   default was silently cutting **46 artifacts** because the corpus is
+   actually ~130k tokens.
+2. **Every re-ingest re-embedded everything.** Fix one typo, wait through
+   the full embed again.
+3. **A bigger, mixed corpus makes retrieval *more credulous*.** Evidence
+   from the wrong project can look similar enough to "verify" a claim it
+   has nothing to do with &mdash; the exact failure this tool exists to
+   prevent.
+
+</details>
+
+<details open>
+<summary><strong>How does it work?</strong></summary>
+
+### 18A &mdash; Auto-scaled budget + importance allocation (`ingest/artifact_extractor.py`)
+
+Extraction is now two-phase. Phase 1 collects *every* candidate artifact
+(no budget gate). Phase 2 decides what fits:
+
+- **Auto budget** (the new default, `--budget` to override): keep the whole
+  corpus up to a 1M-token ceiling. Most repos never hit it &mdash;
+  one-more-light's ~130k tokens now ingest completely.
+- **Importance allocation** when the corpus exceeds the budget: parsed code
+  (functions/classes) is tier 0, whole-file excerpts (configs, docs) are
+  tier 1, and within each tier the budget is dealt **round-robin across
+  top-level directories** &mdash; one giant folder can no longer starve the
+  others, and a big README can no longer starve the actual code.
+- **No silent truncation**: drops are counted per directory and reported
+  ("12 artifacts (~8,400 tokens) dropped: backend/ 7, docs/ 5"), with the
+  full corpus size so the user knows exactly what raising the budget buys.
+
+### 18B &mdash; Incremental sync (`verify/kb.py::sync_artifacts`)
+
+Every chunk's metadata now carries a **content hash** (a fingerprint of its
+code). On re-ingest, the KB compares fingerprints: new artifacts are
+embedded, changed ones re-embedded, unchanged ones **skipped entirely**,
+and artifacts that no longer exist in the code are deleted as stale.
+Measured on one-more-light: full ingest **338 seconds &rarr; no-op
+re-ingest 4.4 seconds** (374/374 skipped). Long first-time ingests now
+print a live ETA ("embedded 672/787 &mdash; ETA 0:45") so a 1,000-artifact
+embed doesn't look like a hang.
+
+### 18C &mdash; Source labels + filtered retrieval (measured, not hand-waved)
+
+Every chunk is stamped with the **source** it was ingested from, and
+`KnowledgeBase.search(..., source=...)` can filter retrieval to one source.
+Then the threat was measured for real: both local repos (one-more-light,
+374 chunks; this project, 787 chunks) merged into one 1,161-chunk corpus,
+and the resume's 14 Projects-section claims run against it:
+
+| | wrong-source evidence under the 0.5 threshold |
+|---|---|
+| Unfiltered | **12 of 14 claims (86%)** &mdash; 21 bad hits, median distance 0.384 |
+| With source filter | **0** |
+
+The median wrong-source distance (0.384) sits comfortably *below* the 0.5
+relevance threshold &mdash; meaning **no threshold tuning can fix this**.
+Two Python/FastAPI/RAG projects simply look alike to an embedding model.
+Isolation has to come from metadata, which is why per-source KBs (Phase 15)
+stay the default and any future merged corpus must pass the source filter.
+
+### 18D &mdash; Non-code sections stay honest at any scale
+
+The education/certification "plausible" short-circuit fires **before any
+retrieval** &mdash; a regression test now proves it with a poisoned KB stub
+that fails the test if verification ever searches it. A 100,000-artifact
+corpus can never fabricate code evidence for a GPA.
+
+</details>
+
+<details open>
+<summary><strong>What would happen if this didn't exist?</strong></summary>
+
+At small scale, nothing &mdash; which is exactly why these bugs survive.
+At 1,000+ artifacts: the budget cuts arbitrary alphabetical-order slices of
+your code (so verdicts say "Unsupported" about code that exists but never
+got embedded), every small edit costs a full re-embed (so users stop
+re-ingesting, and verdicts run against stale code), and mixed corpora make
+the verifier *more* gullible as they grow &mdash; an 86% cross-contamination
+rate means a bigger KB would hand out false "Verified" stamps by accident.
+Scale must never buy credulity; that's the honesty constraint applied to
+infrastructure.
+
+</details>
+
+<details open>
+<summary><strong>One concrete example</strong></summary>
+
+The live re-ingest, verbatim:
+
+```
+RUN 1 (first ingest under 18): 46 new, 328 changed, 0 unchanged — 374 artifacts
+RUN 1 took 338.1s
+
+RUN 2 (nothing edited):        0 new, 0 changed, 374 unchanged (embedding skipped)
+RUN 2 took 4.4s
+```
+
+Two things hiding in that output: the "46 new" is the code the old fixed
+budget had been silently dropping all along (auto-budget recovered it),
+and the 77&times; speedup is the content-hash sync at work.
+
+</details>
+
+<details>
+<summary><strong>New terms</strong></summary>
+
+| Term | Definition |
+|------|-----------|
+| **Content hash** | A short fingerprint computed from a chunk's code. If the code changes, the fingerprint changes &mdash; comparing fingerprints tells the sync exactly which chunks need re-embedding. |
+| **Round-robin allocation** | Taking turns: one artifact from each top-level directory in rotation until the budget runs out, instead of letting whichever directory sorts first consume everything. |
+| **Cross-source contamination** | Evidence retrieved from project B while verifying a claim about project A. Looks like proof, isn't &mdash; the measured 86% rate on a merged corpus is why retrieval must filter by source. |
+| **Metadata filtering** | Restricting a vector search with exact-match conditions on stored fields (here: `source`) &mdash; applied *before* similarity ranking, so wrong-source chunks can't compete at all. |
+
+</details>
+
+---
+
+## Phase 19 &mdash; Remote Sources: GitHub-First Ingestion & JD-by-URL
+
+<details open>
+<summary><strong>What problem does this solve?</strong></summary>
+
+`receipts ingest <github-url>` technically worked before this phase — it
+cloned, embedded, and cleaned up. But the knowledge base it produced was
+keyed by the *random temp directory* the clone landed in, so the moment the
+clone was deleted, nothing could ever address that KB again. Every URL
+ingest orphaned a new KB; verify/ama/dossier could only accept local
+folders. Remote repos were second-class citizens in a tool whose users
+keep half their projects on GitHub.
+
+Separately: every JD had to be hand-copied into a text file before
+`--jd` could use it, and private repos couldn't be ingested at all.
+
+</details>
+
+<details open>
+<summary><strong>How does it work?</strong></summary>
+
+### 19A &mdash; Durable KB identity + the manifest
+
+Two pieces make a URL as good as a folder:
+
+- **Canonical URL identity** (`ingest/git_source.py`): every spelling of a
+  repo — `https://github.com/Owner/Repo.git`, `git@github.com:Owner/Repo`,
+  trailing slash, embedded credentials — reduces to one canonical form
+  (`github.com/Owner/Repo`), and the KB directory is derived from *that*:
+  `~/.receipts/kb/Owner_Repo_<hash8>`. Same repo, any spelling, same KB.
+  Credentials are stripped before anything is hashed or stored.
+- **The manifest** (`ingest/manifest.py`, `~/.receipts/kb/manifest.json`):
+  every successful ingest — local or remote — records
+  *source → KB dir → alias*. From then on, `verify`, `tui`, `ama`,
+  `dossier`, `rewrite`, and `--map` accept the alias (`pallets/itsdangerous`,
+  `one-more-light`) or the URL anywhere they accepted a folder. An unknown
+  spec fails with the list of known aliases, not a stack trace.
+
+The best part is what it composes with: re-ingesting a URL clones fresh,
+but the artifacts hash identically, so Phase 18's incremental sync skips
+everything. Measured live: first URL ingest 52.4s, re-ingest **5.8s**
+(79/79 embeddings skipped) — a fresh clone, but zero re-embedding.
+
+`rewrite` is the one command that genuinely needs files, not just a KB (it
+mines code metrics and git history from the working tree) — so for a URL it
+transparently clones *with full history* for the duration of the run, while
+the KB stays keyed by the URL.
+
+### 19B &mdash; Private repos, branches, history
+
+- `GITHUB_TOKEN` env var, BYOK-style: read at clone time, injected into the
+  HTTPS URL for that one git process, never stored anywhere — and scrubbed
+  from every error message, because a failed clone's stderr echoes the URL
+  it was given. The no-token failure message tells private-repo users
+  exactly which env var to set.
+- `--branch` clones a specific branch or tag.
+- `--full-history` disables the default shallow clone. This matters because
+  depth=1 *erases history*: the offline test proves a 3-commit repo clones
+  as 1 commit shallow, 3 with the flag — and commit-timespan/contributor
+  evidence (Phase 12B) needs those commits.
+
+### 19C &mdash; JD from a URL
+
+`--jd-url` on `verify`, `rewrite`, and `score`. One stdlib HTTP GET (no new
+dependency), an HTML-parser subclass that keeps visible text and drops
+script/style/noscript, and the result cached to `~/.receipts/jd/` before
+flowing into the exact same code paths `--jd` uses. The honesty rule shows
+up as failure design: HTTP 403/429/999 → "the site is blocking automated
+access"; a page with almost no text (a JS-rendered shell) → "probably bot
+protection" — both end with *copy the JD into a file and pass --jd*.
+Never a crash, never a silently empty gap analysis.
+
+</details>
+
+<details open>
+<summary><strong>What would happen if this didn't exist?</strong></summary>
+
+The URL feature would keep quietly lying: it *looked* like remote ingestion
+worked, but the KB it built was unreachable garbage — the worst kind of
+feature, one that wastes the user's embedding time and then gaslights them
+("Knowledge base is empty. Run 'receipts ingest' first." — you just did).
+Without token scrubbing, a failed clone would print the user's personal
+access token into their terminal and shell history. And without the
+bot-block fallback, `--jd-url` against LinkedIn would either crash or —
+worse — feed an empty JD into the gap analysis and report nonsense
+confidently.
+
+</details>
+
+<details open>
+<summary><strong>One concrete example</strong></summary>
+
+The live run, verbatim:
+
+```
+$ receipts ingest https://github.com/pallets/itsdangerous
+Knowledge base: 79 new ... — 79 artifact(s) in ~\.receipts\kb\pallets_itsdangerous_0eed211a
+Registered alias 'pallets/itsdangerous' — use it (or the URL) anywhere a
+codebase folder is accepted.                                   (52.4s)
+
+$ receipts ingest https://github.com/pallets/itsdangerous      # again
+Knowledge base: 0 new, 0 changed, 79 unchanged (embedding skipped) (5.8s)
+
+$ receipts verify resume.tex pallets/itsdangerous --all        # by ALIAS
+Verifying ... against the knowledge base ...
+
+$ receipts verify resume.tex not-a-thing --all
+'not-a-thing' is not a folder, a git URL, or a known alias.
+  Known sources: pallets/itsdangerous, goatedmcp, one-more-light
+```
+
+The KB directory name says it all: `pallets_itsdangerous_0eed211a` — the
+repo's identity, not a temp path's.
+
+</details>
+
+<details>
+<summary><strong>New terms</strong></summary>
+
+| Term | Definition |
+|------|-----------|
+| **Canonical URL** | One agreed-upon spelling for a repo URL, computed from any variant. Hashing the canonical form (instead of whatever the user typed) is what makes the KB identity stable. |
+| **Manifest** | A small JSON registry mapping every ingested source to its KB directory and alias — the tool's memory of what it has indexed. |
+| **Shallow clone** | A git clone with `depth=1`: just the latest snapshot, no history. Fast and small, but commit-date/contributor evidence needs the history back (`--full-history`). |
+| **Token scrubbing** | Deleting a secret from any text (errors, logs) before it can be displayed — required because git error messages echo the URL, and the URL carries the injected token. |
+
+</details>
+
+---
+
+## Phase 20 &mdash; Universal Language Coverage (Extraction Parity)
+
+<details open>
+<summary><strong>What problem does this solve?</strong></summary>
+
+The product promise is "verify claims against your codebase" — with no fine
+print about which language the codebase is written in. But the extractor
+produced real function/class-level evidence for exactly five extensions
+(.py .js .jsx .ts .tsx). Every other language fell back to a plain-text
+excerpt of the file head — and in most compiled/JVM languages the file head
+is import boilerplate. So a Go or Java user got "Unsupported" verdicts
+caused by *missing evidence*, not false claims. An honesty bug: the tool
+looked like it had checked when it had barely been able to read.
+
+Phase 20 brings ten more languages to parity — Java, Kotlin, Go, Rust, C,
+C++, C#, PHP, Ruby, Swift — chosen by usage share, not by any one resume.
+
+</details>
+
+<details open>
+<summary><strong>How does it work?</strong></summary>
+
+### Probe first, code second
+
+The project's ground rule is "never guess API details" — and tree-sitter
+grammar node types are exactly the kind of thing memory gets wrong. So
+before writing any extraction code, every grammar was **probed**: parse a
+real snippet with the installed language pack, print the actual node types
+and whether the `name` field works. The probes caught real surprises that
+guessing would have shipped broken:
+
+- Kotlin has **no** `name` field on its definitions — names live in
+  `simple_identifier` / `type_identifier` children.
+- Go's type names sit on the inner `type_spec`, not the declaration.
+- Swift parses `struct`, `enum`, and even `extension` all as
+  `class_declaration`.
+- C# and C++ nest everything inside namespace nodes — a naive top-level
+  walk sees one namespace and nothing else.
+- The Rust grammar **crashed the process at teardown on Windows** —
+  live confirmation of why tree-sitter stays disabled on this platform.
+
+### Two extraction paths per language
+
+- **tree-sitter (Linux/macOS)**: a per-grammar map of probe-verified node
+  types → artifact kinds, a name extractor that falls back to
+  identifier-ish children for grammars without `name` fields, and one
+  verified level of recursion into C#/C++ namespaces so a block namespace
+  yields its classes instead of one namespace-sized blob. Validated
+  end-to-end: all ten languages extract the expected artifact through the
+  real tree-sitter path.
+- **regex signatures (all platforms, the only path on Windows)**: each
+  language gets patterns for its definition keywords (`fun`, `func`, `fn`,
+  `class`, `trait`, `impl`, Go's method receivers, C's column-zero function
+  signatures…). All patterns' matches merge, sort by position, and the text
+  slices from one definition to the next — so a class artifact naturally
+  spans its methods, exactly like the Python behavior.
+
+### Smarter fallback for everything else
+
+Languages still without patterns (say, Scala) no longer excerpt the import
+block: the fallback skips the contiguous run of import/package/require
+lines at the file head before excerpting, and the cap rose from 100 to 150
+lines. The skip is deliberately narrow — comment markers are NOT treated
+as boilerplate, so a README's title or a license header survives.
+
+### The parity test — no language privileged
+
+One parametrized test, same shape for all ten languages: the fixture file
+must produce a definition-level artifact (kind != "file", language !=
+"text"), and a claim that is true of the fixture must reach the LLM with
+that artifact as evidence. Twenty tests from one table; adding language
+eleven means adding one fixture row.
+
+</details>
+
+<details open>
+<summary><strong>What would happen if this didn't exist?</strong></summary>
+
+Every non-Python/JS user would experience the tool as broken in the worst
+possible way: confidently wrong. "Unsupported" is supposed to mean "your
+code doesn't back this claim" — for a Kotlin repo it actually meant "I
+never really read your code." A verification tool that penalizes users by
+programming language isn't just incomplete, it's dishonest by accident,
+and no amount of retrieval cleverness downstream can recover evidence the
+extractor never produced.
+
+</details>
+
+<details>
+<summary><strong>New terms</strong></summary>
+
+| Term | Definition |
+|------|-----------|
+| **Grammar probe** | Parsing a known snippet and printing the tree's actual node types before writing code against them — turning "I think the node is called class_declaration" into "I checked, and it is (except in Swift)." |
+| **Extraction parity** | Every supported language produces the same *quality* of evidence — named functions/classes with line spans — not merely "the file was included somehow." |
+| **Signature regex** | A pattern matching the first line of a definition (`pub fn name(`, `class Name {`). Less precise than a parser, but crash-proof and platform-independent — which is why it's the Windows path. |
+
+</details>
+
+---
+
+## Phase 21 &mdash; TUI Everywhere: The Unified Hub
+
+<details open>
+<summary><strong>What problem does this solve?</strong></summary>
+
+By this point seven workflows already had full-screen Textual apps (verify,
+AMA, ingest, score, rewrite, dossier, dashboard) &mdash; but they were seven
+*separate* apps, and the two screens people check most often between tasks
+(readiness trends and the token ledger) had no TUI at all, just printed
+text. There was also no consistency contract: each app invented its own
+keys. Phase 21 adds the missing data screens and stitches the
+zero-argument screens into one shell you can move around without exiting.
+
+</details>
+
+<details open>
+<summary><strong>How does it work?</strong></summary>
+
+### The hub (`tui/hub.py`)
+
+One Textual application, three screens, one set of keys everywhere:
+`d` dashboard, `r` readiness, `l` ledger, `g` refresh, `?` help, `q` quit
+&mdash; all shown in the footer on every screen, with the status bar
+(provider + tokens) docked on each.
+
+- **Dashboard** &mdash; the old status overview (provider, lifetime spend,
+  recent sessions), now with hints pointing at the deeper screens.
+- **Readiness** &mdash; a real DataTable of sessions (newest first),
+  20-character section bars for the latest session, the trend delta, the
+  "drill next" recommendation, and recent stumbles *with the Phase 16 model
+  answers* under each one.
+- **Ledger** &mdash; lifetime and last-session totals plus a per-model
+  breakdown table (new `TokenLedger.model_breakdown()`), heaviest models
+  first &mdash; the first place you can actually see which model is eating
+  your tokens.
+
+### Deep-linking
+
+Each command's `--tui` flag lands directly on its screen:
+`receipts readiness --tui` opens the hub on readiness,
+`receipts ledger --tui` on the ledger, `receipts dashboard` on the
+dashboard. Screens refresh their data every time you switch to them, so
+the numbers are never stale.
+
+### The honest scope call
+
+Workflows that take arguments (verify, ama, rewrite, score, dossier,
+ingest) keep their dedicated apps behind their own `--tui` flags — they
+need a resume path and codebase spec anyway, which the CLI collects
+better than an in-app form would. The hub unifies the screens that are
+always available with zero arguments. One app was deleted, not added:
+the old standalone dashboard, absorbed as the hub's first screen.
+
+### Testing a TUI without a terminal
+
+Textual ships a headless test harness (`App.run_test()`) that drives the
+app with a synthetic terminal: the test mounts the hub against *empty*
+temp databases, presses `r`, `l`, `g`, `d`, and asserts the right screen
+is active after each key. That cold-start case matters — every screen must
+render sensibly for a fresh install with no data, not crash.
+
+</details>
+
+<details open>
+<summary><strong>What would happen if this didn't exist?</strong></summary>
+
+Readiness and ledger — the tool's two feedback loops (am I improving? what
+am I spending?) — would stay buried in scrollback text while everything
+else got a polished screen. And without a bindings contract, every app
+teaching different keys makes the whole product feel like seven tools in a
+trenchcoat instead of one.
+
+</details>
+
+<details>
+<summary><strong>New terms</strong></summary>
+
+| Term | Definition |
+|------|-----------|
+| **Screen (Textual)** | A full-window view inside one app. Switching screens swaps the whole display without restarting the program — that's what makes the hub feel like one tool. |
+| **Deep link** | Opening the app already on the screen you asked for (`--tui` on a specific command), instead of landing on a home screen and navigating. |
+| **Headless test harness** | Running the TUI in a fake terminal inside a test, pressing keys programmatically and asserting on state — UI testing without a human watching. |
+
+</details>
+
+---
+
+## Phase 22 (A + F) &mdash; Hybrid Retrieval & the Calibration Gate
+
+<details open>
+<summary><strong>What problem does this solve?</strong></summary>
+
+Retrieval was single-shot dense kNN: embed the claim, take the nearest
+chunks by cosine distance, done. Embeddings are great at meaning and bad
+at *names* &mdash; "pgvector", "Alembic", "docker-compose" are exact
+lexical signals that cosine similarity blurs into fuzz, and resume claims
+are full of exactly those names. A claim could fail to find the one file
+that proves it because the embedding of "token cost ledger" landed nearer
+to some unrelated chunk than to `token_ledger.py`.
+
+And any retrieval upgrade carries a hidden risk for THIS tool: better
+recall can also mean more plausible-looking junk reaching the verifier —
+a sharper tool that's also more gullible is a net loss. So the upgrade
+ships with a gate that measures exactly that.
+
+</details>
+
+<details open>
+<summary><strong>How does it work?</strong></summary>
+
+### 22A &mdash; BM25 + dense + reciprocal rank fusion (`verify/bm25.py`)
+
+Two retrievers now run per query, at zero LLM cost:
+
+- **Dense**: the existing embedding search (unchanged).
+- **Sparse**: Okapi BM25 — the classic keyword-ranking algorithm — built
+  from scratch (~100 lines, no dependency) over a code-aware tokenizer
+  that splits `snake_case` and `camelCase` identifiers into sub-tokens
+  while keeping the originals, so "KnowledgeBase" matches "knowledge base".
+
+Their rankings merge with **reciprocal rank fusion**: each document scores
+`Σ 1/(60 + rank)` across both lists, so anything high in either list
+surfaces and anything high in both surfaces first. Three design choices
+carry the honesty story:
+
+1. **The BM25 index is derived from the Chroma collection itself**, built
+   lazily in memory and invalidated on every write — there is no second
+   index on disk that can drift out of sync with the vectors.
+2. **Every fused candidate carries its TRUE cosine distance** — for
+   BM25-only finds, the real distance is computed against the stored
+   embedding. The verifier's 0.5 evidence threshold therefore gates hybrid
+   results exactly as strictly as dense ones: BM25 adds *candidates*, never
+   exemptions.
+3. **One env toggle** (`RECEIPTS_HYBRID=0`) falls back to dense-only.
+
+### 22F &mdash; the calibration gate, measured on the real KB
+
+Before trusting the upgrade, it was measured against this repo's own
+845-artifact KB with real embeddings:
+
+**Recall@5** — 10 claims, each with the file that truly answers it:
+
+| | dense | hybrid |
+|---|---|---|
+| expected file in top-5 | **8/10** | **10/10** |
+
+The two rescues were exactly the predicted kind: "token cost ledger
+logging LLM calls" and "parse LaTeX resume macros" — identifier-heavy
+queries where BM25's exact matching beats semantic fuzz.
+
+**Credulity gate** — 6 fabricated claims (Redis, GraphQL, Kubernetes,
+React Native, Terraform, Kafka — none used in this repo), counting
+evidence chunks that sneak under the 0.5 threshold:
+
+| | dense | hybrid |
+|---|---|---|
+| false-evidence chunks | 22 | **15** |
+
+The hard rule was "hybrid must not increase this number." It *decreased*
+it — stronger true candidates displaced borderline junk from the top-5.
+Sharper AND less credulous, which is the only combination allowed to ship.
+
+(The remaining 22x sub-phases — contextual chunk enrichment, hierarchical
+corpus summaries, query expansion/HyDE, LLM reranking — are LLM-powered,
+individually toggleable upgrades that build on this foundation, each one
+required to re-pass this same gate before it ships.)
+
+</details>
+
+<details open>
+<summary><strong>What would happen if this didn't exist?</strong></summary>
+
+Without 22A: two of every ten true claims failed to surface their own
+evidence in this repo's KB — verdicts said "Unsupported" about provable
+facts, purely from retrieval misses. Without 22F: no way to know whether
+any retrieval change makes the verifier more gullible; upgrades would ship
+on vibes, and the fabricated-claim measurements show borderline evidence
+sits at distance 0.42–0.50 — close enough that an unmeasured change could
+silently tip false claims into "Verified". The gate turns "trust me, it's
+better" into a number.
+
+</details>
+
+<details>
+<summary><strong>New terms</strong></summary>
+
+| Term | Definition |
+|------|-----------|
+| **BM25** | A decades-old, battle-tested keyword-ranking formula: rewards documents containing the query's exact terms, weighted by how rare each term is and normalized by document length. |
+| **Sparse vs dense retrieval** | Sparse = matching exact words (BM25); dense = matching meanings (embeddings). Each catches what the other misses, which is why hybrid beats either alone. |
+| **Reciprocal rank fusion (RRF)** | Merging two ranked lists by summing 1/(60+rank) per document — a robust way to combine rankings without needing their scores to be comparable. |
+| **Recall@5** | Of the queries where a correct answer exists, the fraction whose correct answer appears in the top 5 results. |
+| **Calibration gate** | A measured pass/fail rule for shipping changes: here, "the false-evidence count must not rise." Turns honesty from a principle into a regression test. |
+
+</details>
+
+---
+
+## Phase 22 (B&ndash;E) &mdash; The LLM-Powered Retrieval Layers, and the Gate's First Catch
+
+<details open>
+<summary><strong>What problem does this solve?</strong></summary>
+
+Hybrid retrieval (22A) fixed the exact-identifier blind spot. Four more
+upgrades from the current retrieval state of the art round out the stack
+&mdash; but each one spends LLM calls, and each one changes what evidence
+reaches the verifier. So every one of them ships the same way: behind its
+own config flag, default OFF, and judged by the 22F calibration gate. This
+phase built all four &mdash; and the gate promptly caught its first real
+regression, which is the whole point of having it.
+
+</details>
+
+<details open>
+<summary><strong>How does it work?</strong></summary>
+
+### 22B &mdash; Contextual chunk enrichment (`verify/enrich.py`, `RECEIPTS_ENRICH=1`)
+
+A bare chunk like `def connect()` is ambiguous at query time. With
+enrichment on, ingest makes one LLM call per artifact to generate a
+one-line context ("connection factory for the postgres pool in
+backend/db") and prepends it to the chunk before embedding — Anthropic's
+contextual-retrieval technique. Both the embedding AND the BM25 index see
+the context. Context lines are cached by the raw chunk's content hash in
+the KB directory, so re-ingesting unchanged code regenerates nothing and
+the incremental-sync guarantee survives. A failed generation falls back to
+a mechanical line ("function connect in backend/db.py") — enrichment can
+never block an ingest.
+
+### 22C &mdash; Corpus-level intelligence (`verify/summaries.py`)
+
+Two layers, split by cost:
+
+- **Zero-LLM, always on**: every ingest now stores a CODE FACTS chunk
+  (Phase 12's mined route/model/component/test counts plus git history
+  evidence) and an IMPORT MAP chunk (which modules import which) as
+  first-class searchable artifacts. A claim like "22 API routes" or
+  "modular service layer" can now retrieve *actual corpus-level evidence*
+  instead of hoping one code chunk implies it.
+- **LLM-powered, `RECEIPTS_SUMMARIES=1`**: RAPTOR-style hierarchical
+  summaries — every file gets a 1-2 sentence summary, every top-level
+  directory a rollup, and the repo one architecture paragraph — each
+  embedded as its own searchable chunk, all cached by input hash.
+
+### 22D &mdash; Query expansion + HyDE (`verify/query_expand.py`, `RECEIPTS_QUERY_EXPANSION=1`)
+
+Claims are recruiter-language; code is code. Expansion rewrites each claim
+into 2-3 queries phrased the way the implementing code would look; HyDE
+generates a short *hypothetical* snippet that WOULD prove the claim and
+searches with that. All result pools merge (dedupe by artifact, keep each
+one's best distance). If nothing passes the threshold, ONE
+reformulate-and-retry hop fires — bounded by construction, and a test
+counts the LLM calls to prove no loop is possible.
+
+### 22E &mdash; LLM-as-reranker (`verify/rerank.py`, `RECEIPTS_RERANK=1`)
+
+Over-fetch ~20 candidates, show the model the claim plus a numbered list,
+keep the ones it ranks relevant. The reranker can only REORDER and DROP —
+invalid indices are discarded, parse failures keep the original order, and
+every survivor still carries its true distance for the threshold gate.
+
+### The gate's first catch (22F, measured on the real 845-artifact KB)
+
+| Configuration | recall@5 | false-evidence chunks |
+|---|---|---|
+| 22A hybrid (baseline) | 10/10 | 15 |
+| + 22D expansion/HyDE | 10/10 | **30** |
+| + 22D + 22E rerank | 10/10 | **30** |
+
+Recall was already at ceiling, and expansion **doubled** the false
+evidence for fabricated claims. The mechanism is instructive: ask HyDE for
+evidence of a "Redis caching layer" in a repo with no Redis, and it
+happily writes hypothetical Redis code — which then retrieves the closest
+lookalike chunks, some under the threshold. Query expansion makes
+*fabricated claims better at fishing*. The LLM verifier downstream would
+still likely reject that evidence on reading it, but by the gate's
+conservative rule — false evidence must not rise — **22D and 22E stay
+default-off**. They exist, they're toggleable, they're tested; they have
+not earned the default, and the numbers say so.
+
+That asymmetry is the phase's real lesson: 22A (lexical matching) improved
+recall while *reducing* credulity because BM25 only matches text that
+actually exists; 22D generates text that doesn't exist and searches with
+it, which cuts both ways.
+
+</details>
+
+<details open>
+<summary><strong>What would happen if this didn't exist?</strong></summary>
+
+Without the gate, "more retrieval tech = better" intuition would have
+shipped expansion as a default — and every fabricated resume claim would
+fish twice as much lookalike evidence into the verifier's context,
+pressuring it toward false "Verified" verdicts on exactly the claims the
+tool exists to catch. Without the caches, enrichment and summaries would
+re-spend their entire LLM budget on every re-ingest, killing the 18B
+seconds-not-minutes guarantee. And without corpus-level chunks,
+whole-repo claims would stay structurally unverifiable no matter how good
+chunk retrieval got.
+
+</details>
+
+<details>
+<summary><strong>New terms</strong></summary>
+
+| Term | Definition |
+|------|-----------|
+| **Contextual retrieval** | Prepending a generated one-line description to a chunk before indexing, so search sees what the chunk is *for*, not just its raw text. |
+| **RAPTOR** | A technique that builds a tree of summaries over a corpus (file → directory → repo here) and indexes the summaries alongside the chunks, so questions at any altitude find evidence at that altitude. |
+| **HyDE** | Hypothetical Document Embeddings: generate a fake document that would answer the query, then search with the fake — fake-to-real similarity often beats question-to-real. Powerful, and — as measured — dangerous for a verification tool. |
+| **Bounded retry** | A retry that is structurally limited to one attempt (checked by counting LLM calls in a test), as opposed to an agent loop that retries until satisfied. |
+
+</details>
+
+---
+
 <br>
 
 <p align="center">

@@ -1,7 +1,9 @@
 """Interactive slash-command REPL — chat-style UX for Receipts.
 
 A lightweight REPL using stdlib input() + typer echo for colors.
-Supports /ingest, /verify, /ama, /rewrite, /score, /status, /help, /quit.
+Every CLI subcommand has a slash equivalent: /check, /setup, /ingest,
+/verify, /tui, /ama, /rewrite, /score, /dossier, /readiness, /export,
+/ledger, /dashboard, plus /status, /help, /quit.
 Fuzzy-matches mistyped commands and suggests the closest match.
 """
 
@@ -90,6 +92,19 @@ def _prompt_sections() -> list[str] | None:
     return [s.strip() for s in raw.split(",") if s.strip()]
 
 
+def _prompt_source() -> str | None:
+    """Prompt for a codebase spec — local folder, git URL, or manifest alias.
+
+    Existence isn't checked here: URLs and aliases aren't paths. Resolution
+    (and the friendly known-aliases error) happens in the CLI backend.
+    """
+    raw = _prompt("Codebase (folder, git URL, or alias — already ingested)")
+    if not raw:
+        _echo("  (skipped)", color=typer.colors.YELLOW)
+        return None
+    return raw
+
+
 def _check_provider_ready() -> bool:
     """Quick check if the configured provider is reachable."""
     try:
@@ -129,6 +144,11 @@ def _cmd_help(args: str) -> None:
         _echo(f"      {cmd.help_text}")
     _echo("")
     _echo("  Type a command, or just start typing — I'll suggest the right one.")
+    _echo(
+        "  Verification here uses the default evidence threshold (0.5);"
+        " use the CLI's --threshold flag to tune it.",
+        color=typer.colors.BRIGHT_BLACK,
+    )
     _echo("")
 
 
@@ -181,6 +201,50 @@ def _cmd_status(args: str) -> None:
 
 
 # ---------------------------------------------------------------------------
+# /check
+# ---------------------------------------------------------------------------
+
+
+@_register(
+    "check",
+    ["c", "connectivity"],
+    "Check provider configuration and connectivity (sends no content)",
+)
+def _cmd_check(args: str) -> None:
+    from receipts.cli import check as check_cmd
+
+    _echo("")
+    try:
+        check_cmd()
+    except (ReceiptsError, SystemExit, typer.Exit):
+        pass  # the command already printed the failure in red
+    _echo("")
+
+
+# ---------------------------------------------------------------------------
+# /setup
+# ---------------------------------------------------------------------------
+
+
+@_register(
+    "setup",
+    ["init", "configure"],
+    "First-time setup wizard — pick a provider, store your key, validate",
+)
+def _cmd_setup(args: str) -> None:
+    from receipts.cli import setup as setup_cmd
+
+    _echo("")
+    try:
+        setup_cmd()
+    except (ReceiptsError, SystemExit, typer.Exit):
+        pass  # the wizard already printed what went wrong
+    except (typer.Abort, EOFError, KeyboardInterrupt):
+        _echo("  Setup cancelled.", color=typer.colors.YELLOW)
+    _echo("")
+
+
+# ---------------------------------------------------------------------------
 # /ingest
 # ---------------------------------------------------------------------------
 
@@ -200,14 +264,16 @@ def _cmd_ingest(args: str) -> None:
         if source_path is None:
             return
 
-    token_budget = _prompt_int("Token budget", default=100_000)
+    budget_raw = _prompt("Token budget (Enter for auto)")
+    token_budget = int(budget_raw) if budget_raw.strip().isdigit() else None
 
     if not _check_provider_ready():
         return
 
     _echo("")
     _echo(f"  Ingesting: {source_path}")
-    _echo(f"  Budget:    {token_budget:,} tokens")
+    budget_label = "auto" if token_budget is None else f"{token_budget:,} tokens"
+    _echo(f"  Budget:    {budget_label}")
     _echo("")
 
     from receipts.cli import _run_ingest
@@ -243,8 +309,8 @@ def _cmd_verify(args: str) -> None:
     if resume_path is None:
         return
 
-    source_path = _prompt_path("Codebase folder (already ingested)")
-    if source_path is None:
+    source_spec = _prompt_source()
+    if source_spec is None:
         return
 
     sections = _prompt_sections()
@@ -261,8 +327,53 @@ def _cmd_verify(args: str) -> None:
     from receipts.cli import _run_verify
 
     try:
-        _run_verify(resume_path, source_path, do_rewrite, jd_path, threshold, sections)
+        _run_verify(resume_path, source_spec, do_rewrite, jd_path, threshold, sections)
     except (ReceiptsError, SystemExit) as exc:
+        _echo(f"  Error: {exc}", color=typer.colors.RED)
+
+
+# ---------------------------------------------------------------------------
+# /tui
+# ---------------------------------------------------------------------------
+
+
+@_register("tui", ["t"], "Launch the Textual verify TUI (panelled, streaming)")
+def _cmd_tui(args: str) -> None:
+    _echo("")
+    _echo("  Verify TUI", bold=True)
+    _echo("")
+
+    resume_path = _prompt_path("Resume .tex path")
+    if resume_path is None:
+        return
+
+    source_spec = _prompt_source()
+    if source_spec is None:
+        return
+
+    sections = _prompt_sections()
+
+    if not _check_provider_ready():
+        return
+
+    from receipts.cli import _resolve_entries, _resolve_kb_source
+    from receipts.tui.app import ReceiptsApp
+
+    try:
+        kb_dir, _ = _resolve_kb_source(source_spec)
+        # Same entry picker the CLI uses: with no section filter it lists the
+        # project/experience entries and asks which match the ingested repo.
+        entries = _resolve_entries(resume_path, sections, None, False)
+        tui_app = ReceiptsApp(
+            resume_path,
+            Path(source_spec),
+            threshold=0.5,
+            sections=sections,
+            entries=entries,
+            kb_dir=kb_dir,
+        )
+        tui_app.run()
+    except (ReceiptsError, SystemExit, typer.Exit) as exc:
         _echo(f"  Error: {exc}", color=typer.colors.RED)
 
 
@@ -281,8 +392,8 @@ def _cmd_ama(args: str) -> None:
     if resume_path is None:
         return
 
-    source_path = _prompt_path("Codebase folder (already ingested)")
-    if source_path is None:
+    source_spec = _prompt_source()
+    if source_spec is None:
         return
 
     rounds = _prompt_int("Number of rounds", default=5)
@@ -295,21 +406,29 @@ def _cmd_ama(args: str) -> None:
 
     _echo("")
     if use_tui:
+        from receipts.cli import _resolve_kb_source
         from receipts.tui.ama_app import AmaApp
+
+        try:
+            kb_dir, _ = _resolve_kb_source(source_spec)
+        except ReceiptsError as exc:
+            _echo(f"  Error: {exc}", color=typer.colors.RED)
+            return
 
         ama_app = AmaApp(
             resume_path,
-            source_path,
+            Path(source_spec),
             n_rounds=rounds,
             threshold=0.5,
             sections=sections,
+            kb_dir=kb_dir,
         )
         ama_app.run()
     else:
         from receipts.cli import _run_ama
 
         try:
-            _run_ama(resume_path, source_path, rounds, 0.5, sections)
+            _run_ama(resume_path, source_spec, rounds, 0.5, sections)
         except (ReceiptsError, SystemExit) as exc:
             _echo(f"  Error: {exc}", color=typer.colors.RED)
 
@@ -418,8 +537,8 @@ def _cmd_dossier(args: str) -> None:
     if resume_path is None:
         return
 
-    source_path = _prompt_path("Codebase folder (already ingested)")
-    if source_path is None:
+    source_spec = _prompt_source()
+    if source_spec is None:
         return
 
     entries_raw = _prompt("Entry to cover (substring, or Enter for all)")
@@ -434,7 +553,7 @@ def _cmd_dossier(args: str) -> None:
     from receipts.cli import _run_dossier
 
     try:
-        _run_dossier(resume_path, source_path, output, 0.5, None, entries)
+        _run_dossier(resume_path, source_spec, output, 0.5, None, entries)
     except (ReceiptsError, SystemExit) as exc:
         _echo(f"  Error: {exc}", color=typer.colors.RED)
 
@@ -454,6 +573,84 @@ def _cmd_readiness(args: str) -> None:
     except (ReceiptsError, SystemExit) as exc:
         _echo(f"  Error: {exc}", color=typer.colors.RED)
     _echo("")
+
+
+# ---------------------------------------------------------------------------
+# /export
+# ---------------------------------------------------------------------------
+
+
+@_register("export", ["e", "pdf"], "Export a .md or .tex file to PDF")
+def _cmd_export(args: str) -> None:
+    _echo("")
+    _echo("  Export to PDF", bold=True)
+    _echo("")
+
+    if args:
+        source_path = Path(args)
+        if not source_path.is_file():
+            _echo(f"  Not found: {source_path}", color=typer.colors.RED)
+            return
+    else:
+        source_path = _prompt_path("File to export (.md or .tex)")
+        if source_path is None:
+            return
+
+    output_raw = _prompt("Output PDF path (or Enter for default)")
+
+    from receipts.cli import export as export_cmd
+
+    _echo("")
+    try:
+        # Pass both params explicitly — typer's OptionInfo defaults only
+        # resolve when invoked through the CLI, not in a direct call.
+        export_cmd(str(source_path), output_raw or None)
+    except (ReceiptsError, SystemExit, typer.Exit):
+        pass  # the command already printed the failure
+    _echo("")
+
+
+# ---------------------------------------------------------------------------
+# /ledger
+# ---------------------------------------------------------------------------
+
+
+@_register(
+    "ledger",
+    ["l", "tokens", "spend"],
+    "Show the token/cost ledger (lifetime or last session)",
+)
+def _cmd_ledger(args: str) -> None:
+    _echo("")
+    scope = _prompt("Lifetime or last session? (l/s)", "l").lower()
+
+    from receipts.cli import ledger as ledger_cmd
+
+    _echo("")
+    try:
+        ledger_cmd(session=scope.startswith("s"))
+    except (ReceiptsError, SystemExit, typer.Exit):
+        pass
+    _echo("")
+
+
+# ---------------------------------------------------------------------------
+# /dashboard
+# ---------------------------------------------------------------------------
+
+
+@_register(
+    "dashboard",
+    ["dash"],
+    "One-screen status TUI: provider, token spend, readiness",
+)
+def _cmd_dashboard(args: str) -> None:
+    from receipts.tui.hub import HubApp
+
+    try:
+        HubApp(start="dashboard").run()
+    except (ReceiptsError, SystemExit, typer.Exit) as exc:
+        _echo(f"  Error: {exc}", color=typer.colors.RED)
 
 
 # ---------------------------------------------------------------------------

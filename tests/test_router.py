@@ -182,7 +182,9 @@ def test_router_empty_sources(tmp_path):
 
     router = KBRouter([EntryKBMap("ghost", tmp_path / "empty")], kb_dir_fn=kb_dir_fn)
 
-    assert router.empty_sources() == [tmp_path / "empty"]
+    # Phase 19: empty_sources returns display labels (URLs/aliases aren't
+    # meaningful Paths), so callers print them verbatim.
+    assert router.empty_sources() == ["empty"]
 
 
 # --- verify_claims_routed ---------------------------------------------------

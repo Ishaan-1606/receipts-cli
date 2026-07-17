@@ -39,7 +39,8 @@ CREATE TABLE IF NOT EXISTS rounds (
     follow_up TEXT NOT NULL,
     follow_up_answer TEXT NOT NULL,
     held_up INTEGER NOT NULL,
-    assessment TEXT NOT NULL
+    assessment TEXT NOT NULL,
+    model_answer TEXT NOT NULL DEFAULT ''
 )"""
 
 _CREATE_INDEX = """\
@@ -79,6 +80,7 @@ class WeakSpot:
     question: str
     assessment: str
     timestamp: float
+    model_answer: str = ""
 
 
 class ReadinessStore:
@@ -91,7 +93,20 @@ class ReadinessStore:
         self._conn.execute(_CREATE_SESSIONS)
         self._conn.execute(_CREATE_ROUNDS)
         self._conn.execute(_CREATE_INDEX)
+        self._migrate()
         self._conn.commit()
+
+    def _migrate(self) -> None:
+        """Additive migrations for DBs created by an older version.
+
+        New columns are added with a default so existing rows stay valid and
+        older code that never wrote them keeps working.
+        """
+        cols = {row[1] for row in self._conn.execute("PRAGMA table_info(rounds)")}
+        if "model_answer" not in cols:
+            self._conn.execute(
+                "ALTER TABLE rounds ADD COLUMN model_answer TEXT NOT NULL DEFAULT ''"
+            )
 
     def save_session(
         self,
@@ -111,8 +126,8 @@ class ReadinessStore:
             self._conn.execute(
                 "INSERT INTO rounds (id, session_id, section, heading,"
                 " bullet_text, verdict, question, answer, follow_up,"
-                " follow_up_answer, held_up, assessment)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " follow_up_answer, held_up, assessment, model_answer)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     uuid.uuid4().hex[:16],
                     session_id,
@@ -126,6 +141,7 @@ class ReadinessStore:
                     r.follow_up_answer,
                     int(r.held_up),
                     r.assessment,
+                    getattr(r, "model_answer", ""),
                 ),
             )
         self._conn.commit()
@@ -180,7 +196,7 @@ class ReadinessStore:
         """Recent rounds that did NOT hold up — the drill list."""
         rows = self._conn.execute(
             "SELECT r.bullet_text, r.section, r.question, r.assessment,"
-            " s.timestamp"
+            " s.timestamp, r.model_answer"
             " FROM rounds r JOIN sessions s ON r.session_id = s.id"
             " WHERE r.held_up = 0"
             " ORDER BY s.timestamp DESC LIMIT ?",
@@ -193,8 +209,9 @@ class ReadinessStore:
                 question=q,
                 assessment=a,
                 timestamp=ts,
+                model_answer=ma or "",
             )
-            for b, sec, q, a, ts in rows
+            for b, sec, q, a, ts, ma in rows
         ]
 
     def close(self) -> None:

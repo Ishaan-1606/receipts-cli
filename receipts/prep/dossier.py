@@ -29,14 +29,15 @@ code evidence, produce:
    numbers, and decisions in the bullet, not generic "tell me about"
    questions. If a claim was unsupported, at least one question must
    probe exactly that weak spot, because a good interviewer will.
-2. "model_answer": one strong, honest answer (3-5 sentences) to the
-   FIRST question, grounded ONLY in the bullet and the provided evidence.
-   Never invent numbers, files, or capabilities that aren't in the
-   evidence. Where evidence is thin, the model answer should show how to
-   answer honestly without overclaiming.
+2. "model_answers": one strong, honest answer (3-5 sentences) for EACH
+   question, in the SAME ORDER as "questions" — answers[0] answers
+   questions[0], and so on. Ground every answer ONLY in the bullet and the
+   provided evidence. Never invent numbers, files, or capabilities that
+   aren't in the evidence. Where evidence is thin, the answer should show
+   how to respond honestly without overclaiming.
 
 Respond in JSON:
-{"questions": ["q1", "q2", "q3"], "model_answer": "..."}
+{"questions": ["q1", "q2", "q3"], "model_answers": ["a1", "a2", "a3"]}
 """
 
 
@@ -57,7 +58,7 @@ class DossierEntry:
     claim_notes: list[str]  # "verdict — value: explanation" per claim
     evidence: list[EvidenceRef]
     questions: list[str]
-    model_answer: str
+    model_answers: list[str]  # one grounded answer per question, aligned by index
     weak_note: str = ""  # from past AMA sessions, when it exists
     completion: CompletionResult | None = None
 
@@ -151,15 +152,26 @@ def build_dossier_entry(
     )
 
     questions: list[str] = []
-    model_answer = ""
+    model_answers: list[str] = []
     try:
         parsed = parse_json_loose(completion.text)
         raw_questions = parsed.get("questions", [])
         if isinstance(raw_questions, list):
             questions = [str(q) for q in raw_questions if str(q).strip()][:3]
-        model_answer = str(parsed.get("model_answer", ""))
+        raw_answers = parsed.get("model_answers", [])
+        if isinstance(raw_answers, list):
+            model_answers = [str(a) for a in raw_answers]
+        elif parsed.get("model_answer"):
+            # Back-compat: a model that still returns a single answer.
+            model_answers = [str(parsed.get("model_answer", ""))]
     except (ValueError, json.JSONDecodeError, AttributeError):
         pass
+
+    # Align answers to questions: pad short, trim long.
+    if len(model_answers) < len(questions):
+        model_answers += [""] * (len(questions) - len(model_answers))
+    else:
+        model_answers = model_answers[: len(questions)]
 
     weak_note = ""
     if weak_spots:
@@ -183,7 +195,7 @@ def build_dossier_entry(
         claim_notes=claim_notes,
         evidence=_collect_evidence(group),
         questions=questions,
-        model_answer=model_answer,
+        model_answers=model_answers,
         weak_note=weak_note,
         completion=completion,
     )
@@ -283,12 +295,13 @@ def render_markdown(
                 lines.append("**Questions to expect:**")
                 for i, q in enumerate(e.questions, 1):
                     lines.append(f"{i}. {q}")
-                lines.append("")
-
-            if e.model_answer:
-                lines.append("**A strong honest answer:**")
-                lines.append(f"> {e.model_answer}")
-                lines.append("")
+                    answer = (
+                        e.model_answers[i - 1] if i - 1 < len(e.model_answers) else ""
+                    )
+                    if answer:
+                        lines.append("")
+                        lines.append(f"   > {answer}")
+                    lines.append("")
 
             if e.weak_note:
                 lines.append(f"**⚠ Drill this:** {e.weak_note}")

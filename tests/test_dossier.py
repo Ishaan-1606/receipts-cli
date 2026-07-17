@@ -54,7 +54,10 @@ _COACH_JSON = json.dumps(
             "How did you structure the FastAPI routers?",
             "Why FastAPI over Flask?",
         ],
-        "model_answer": "I used APIRouter per domain, mounted in main.py.",
+        "model_answers": [
+            "I used APIRouter per domain, mounted in main.py.",
+            "FastAPI gives async support and Pydantic validation out of the box.",
+        ],
     }
 )
 
@@ -76,7 +79,9 @@ def test_build_dossier_one_call_per_bullet():
         "How did you structure the FastAPI routers?",
         "Why FastAPI over Flask?",
     ]
-    assert "APIRouter" in entries[0].model_answer
+    # One grounded answer per question, aligned by index.
+    assert len(entries[0].model_answers) == len(entries[0].questions)
+    assert "APIRouter" in entries[0].model_answers[0]
 
 
 def test_entry_carries_worst_verdict():
@@ -128,7 +133,7 @@ def test_unparseable_coach_response_degrades_gracefully():
     entries = build_dossier([_result("Bullet A.")], provider)
 
     assert entries[0].questions == []
-    assert entries[0].model_answer == ""
+    assert entries[0].model_answers == []
     # The entry still exists with verdict + evidence — assembly data survives.
     assert entries[0].verdict == "verified"
     assert entries[0].evidence

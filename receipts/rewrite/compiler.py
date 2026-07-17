@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -16,14 +18,54 @@ class CompileResult:
     error: str | None
 
 
-def find_tex_compiler() -> str | None:
-    """Return the name of an available TeX compiler, or None.
+# Well-known per-platform binary locations that may not be on PATH yet
+# (e.g. MiKTeX installs to AppData on Windows; MacTeX to /Library).
+_EXTRA_SEARCH_PATHS: list[str] = []
 
-    ``tectonic`` is included because it's the easiest single-binary install
-    for users without a full TeX distribution (https://tectonic-typesetting.github.io).
+if sys.platform == "win32":
+    _local = os.environ.get("LOCALAPPDATA", "")
+    _program_files = os.environ.get("ProgramFiles", "C:\\Program Files")
+    _EXTRA_SEARCH_PATHS = [
+        os.path.join(_local, "Programs", "MiKTeX", "miktex", "bin", "x64"),
+        os.path.join(_program_files, "MiKTeX", "miktex", "bin", "x64"),
+        os.path.join(_program_files, "MiKTeX 2.9", "miktex", "bin", "x64"),
+    ]
+elif sys.platform == "darwin":
+    _EXTRA_SEARCH_PATHS = [
+        "/Library/TeX/texbin",
+        "/usr/local/texlive/2024/bin/universal-darwin",
+        "/usr/local/texlive/2023/bin/universal-darwin",
+    ]
+
+
+def _which_extended(cmd: str) -> str | None:
+    """Like shutil.which but also searches known TeX install locations."""
+    found = shutil.which(cmd)
+    if found:
+        return found
+    exe = cmd if sys.platform != "win32" else cmd + ".exe"
+    for extra in _EXTRA_SEARCH_PATHS:
+        candidate = os.path.join(extra, exe)
+        if os.path.isfile(candidate):
+            return candidate
+    return None
+
+
+def find_tex_compiler() -> str | None:
+    """Return the NAME of the first available TeX compiler, or None.
+
+    Preference order is platform-aware: on Windows latexmk needs Perl (rarely
+    installed), so pdflatex leads; on Unix latexmk leads. Searches PATH plus
+    known install locations (MiKTeX on Windows, MacTeX on macOS).
     """
-    for cmd in ("latexmk", "tectonic", "pdflatex", "xelatex", "lualatex"):
-        if shutil.which(cmd) is not None:
+    # On Windows latexmk requires Perl which is rarely installed; prefer
+    # pdflatex directly and fall back to latexmk only on Unix where Perl ships.
+    if sys.platform == "win32":
+        order = ("pdflatex", "xelatex", "lualatex", "latexmk", "tectonic")
+    else:
+        order = ("latexmk", "pdflatex", "xelatex", "lualatex", "tectonic")
+    for cmd in order:
+        if _which_extended(cmd):
             return cmd
     return None
 
@@ -31,8 +73,9 @@ def find_tex_compiler() -> str | None:
 def compile_tex(tex_path: Path, *, compiler: str | None = None) -> CompileResult:
     """Compile a .tex file to PDF.
 
-    Tries latexmk first, then pdflatex directly. Returns a result
-    with the PDF path on success, or an error message on failure.
+    Returns a CompileResult with the PDF path on success, or a descriptive
+    error message on failure. Checks for the PDF by path (not exit code) so
+    MiKTeX's non-zero-on-warning behaviour doesn't cause false negatives.
     """
     if compiler is None:
         compiler = find_tex_compiler()
@@ -43,27 +86,41 @@ def compile_tex(tex_path: Path, *, compiler: str | None = None) -> CompileResult
             pdf_path=None,
             tool_used=None,
             error=(
-                "No TeX compiler found. Install texlive/miktex,"
-                " or compile manually with Overleaf."
+                "No TeX compiler found. Install one of:\n"
+                "  • MiKTeX (Windows): https://miktex.org/download\n"
+                "  • MacTeX  (macOS):  https://www.tug.org/mactex/\n"
+                "  • TeX Live (Linux): sudo apt install texlive-full\n"
+                "  • tectonic (any):   https://tectonic-typesetting.github.io\n"
+                "Or paste your .tex into https://overleaf.com to compile online."
             ),
+        )
+
+    # Resolve the compiler to a full path (may live off PATH, e.g. MiKTeX).
+    compiler_path = _which_extended(compiler)
+    if compiler_path is None:
+        return CompileResult(
+            success=False,
+            pdf_path=None,
+            tool_used=compiler,
+            error=f"{compiler} not found in PATH.",
         )
 
     tex_dir = tex_path.parent
 
     if compiler == "latexmk":
         cmd = [
-            "latexmk",
+            compiler_path,
             "-pdf",
             "-interaction=nonstopmode",
             "-output-directory=" + str(tex_dir),
             str(tex_path),
         ]
     elif compiler == "tectonic":
-        # tectonic has its own CLI — no -interaction flag.
-        cmd = ["tectonic", "--outdir", str(tex_dir), str(tex_path)]
+        cmd = [compiler_path, "--outdir", str(tex_dir), str(tex_path)]
     else:
+        # pdflatex / xelatex / lualatex
         cmd = [
-            compiler,
+            compiler_path,
             "-interaction=nonstopmode",
             f"-output-directory={tex_dir}",
             str(tex_path),
@@ -74,7 +131,7 @@ def compile_tex(tex_path: Path, *, compiler: str | None = None) -> CompileResult
             cmd,
             capture_output=True,
             text=True,
-            timeout=60,
+            timeout=120,
             cwd=tex_dir,
         )
     except FileNotFoundError:
@@ -82,18 +139,19 @@ def compile_tex(tex_path: Path, *, compiler: str | None = None) -> CompileResult
             success=False,
             pdf_path=None,
             tool_used=compiler,
-            error=f"{compiler} not found in PATH.",
+            error=f"{compiler} disappeared from PATH mid-run.",
         )
     except subprocess.TimeoutExpired:
         return CompileResult(
             success=False,
             pdf_path=None,
             tool_used=compiler,
-            error=f"{compiler} timed out after 60 seconds.",
+            error=f"{compiler} timed out after 120 seconds.",
         )
 
     pdf_path = tex_path.with_suffix(".pdf")
 
+    # Check the file — MiKTeX exits non-zero even on success (update nag).
     if pdf_path.exists():
         return CompileResult(
             success=True,
@@ -102,10 +160,16 @@ def compile_tex(tex_path: Path, *, compiler: str | None = None) -> CompileResult
             error=None,
         )
 
-    stderr_tail = (result.stderr or "")[-500:]
-    stdout_tail = (result.stdout or "")[-500:]
-    error_text = (
-        stderr_tail or stdout_tail or f"{compiler} exited with code {result.returncode}"
+    # Pull the most useful tail of output for the error message.
+    combined = (result.stderr or "") + (result.stdout or "")
+    # Strip the MiKTeX update nag — it's not an error.
+    lines = [
+        ln
+        for ln in combined.splitlines()
+        if "check for MiKTeX updates" not in ln and "major issue" not in ln
+    ]
+    error_text = "\n".join(lines[-20:]) or (
+        f"{compiler} exited with code {result.returncode}"
     )
 
     return CompileResult(

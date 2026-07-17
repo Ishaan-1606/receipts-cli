@@ -33,7 +33,7 @@ class IngestApp(App):
         self,
         source_path: Path,
         *,
-        token_budget: int = 100_000,
+        token_budget: int | None = None,
         **kwargs,
     ) -> None:
         super().__init__(**kwargs)
@@ -102,14 +102,20 @@ class IngestApp(App):
         extraction = artifact_extractor.extract_artifacts(
             self.source_path, result.files, token_budget=self.token_budget
         )
+        budget_label = (
+            f"auto {extraction.budget:,}"
+            if extraction.auto_budget
+            else f"{extraction.budget:,}"
+        )
         log.write(
             f"Extracted {len(extraction.artifacts)} artifact(s),"
-            f" ~{extraction.used_tokens} tokens (budget {self.token_budget:,})."
+            f" ~{extraction.used_tokens:,} tokens (budget {budget_label})."
         )
         if extraction.dropped_over_budget:
             log.write(
-                f"[yellow]{extraction.dropped_over_budget} artifact(s) dropped"
-                " over budget — raise --token-budget to include them.[/yellow]"
+                f"[yellow]{extraction.dropped_over_budget} artifact(s)"
+                f" (~{extraction.dropped_tokens:,} tokens) dropped over budget"
+                " — raise --budget to include them.[/yellow]"
             )
         if extraction.redaction_count:
             log.write(
@@ -141,30 +147,37 @@ class IngestApp(App):
             provider.wait_callback = _on_wait
 
         kb = KnowledgeBase(default_kb_dir(self.source_path))
-        kb.clear()
         total = len(extraction.artifacts)
         log.write("")
-        log.write(
-            f"[bold]Embedding {total} artifact(s) via '{provider.name}'...[/bold]"
-        )
+        log.write(f"[bold]Syncing {total} artifact(s) via '{provider.name}'...[/bold]")
         self.call_from_thread(progress.update, total=total, progress=0)
 
         def _on_progress(done: int, _total: int) -> None:
-            self.call_from_thread(progress.update, progress=done)
+            # _total is the number being embedded (changed artifacts only),
+            # which can be smaller than the corpus on a re-ingest.
+            self.call_from_thread(progress.update, total=_total, progress=done)
             status.status_text = f"Embedding {done}/{_total}..."
 
         try:
-            stored = kb.add_artifacts(
-                extraction.artifacts, provider, on_progress=_on_progress
+            stats = kb.sync_artifacts(
+                extraction.artifacts,
+                provider,
+                source=self.source_path.resolve().name,
+                on_progress=_on_progress,
             )
         except Exception as exc:
             log.write(f"[red]Embedding failed: {exc}[/red]")
             status.status_text = "Error — embedding"
             return
 
+        if stats.embedded == 0:
+            self.call_from_thread(progress.update, total=total, progress=total)
+
         log.write("")
         log.write(
-            f"[bold green]Knowledge base: {stored} artifact(s) stored.[/bold green]"
+            f"[bold green]Knowledge base: {stats.added} new,"
+            f" {stats.changed} changed, {stats.unchanged} unchanged,"
+            f" {stats.removed} stale removed — {kb.count()} total.[/bold green]"
         )
         log.write("[dim]Next: receipts tui <resume.tex> <this folder>[/dim]")
         status.status_text = "Done"

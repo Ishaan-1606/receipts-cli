@@ -47,6 +47,7 @@ class AmaApp(App):
         entries: list[str] | None = None,
         style: str | None = None,
         save_session: bool = True,
+        kb_dir: Path | None = None,
         **kwargs,
     ) -> None:
         super().__init__(**kwargs)
@@ -58,6 +59,9 @@ class AmaApp(App):
         self.entries = entries
         self.style = style
         self.save_session = save_session
+        # Pre-resolved KB dir (git URLs / manifest aliases); None → derive
+        # from source_path like always.
+        self.kb_dir = kb_dir
         self._pending_answer: str | None = None
         self._waiting_for_input = False
 
@@ -113,6 +117,7 @@ class AmaApp(App):
             InterviewRound,
             assess_answer,
             generate_follow_up,
+            generate_model_answer,
             generate_question,
             generate_summary,
             select_bullets,
@@ -155,7 +160,7 @@ class AmaApp(App):
 
             provider.wait_callback = _on_wait
 
-        kb_dir = default_kb_dir(self.source_path)
+        kb_dir = self.kb_dir or default_kb_dir(self.source_path)
         kb = KnowledgeBase(kb_dir)
         if kb.count() == 0:
             log.write(
@@ -329,6 +334,30 @@ class AmaApp(App):
                 log.write(f"[bold red]Did not hold up:[/bold red] {assessment}")
             log.write("")
 
+            # --- Model answer (the reveal) ---
+            status.status_text = f"Round {i} — model answer..."
+            try:
+                model_answer, ma_comp = generate_model_answer(
+                    result, question, provider
+                )
+            except Exception as exc:
+                log.write(f"[red]Error generating model answer: {exc}[/red]")
+                model_answer = ""
+                ma_comp = CompletionResult(
+                    text="",
+                    input_tokens=0,
+                    output_tokens=0,
+                    provider=provider.name,
+                    model="fallback",
+                )
+            status.add_tokens(ma_comp.input_tokens, ma_comp.output_tokens)
+
+            if model_answer:
+                log.write(
+                    f"[bold blue]A strong, honest answer:[/bold blue] {model_answer}"
+                )
+                log.write("")
+
             interview_rounds.append(
                 InterviewRound(
                     bullet_text=result.claim.bullet_text,
@@ -341,7 +370,8 @@ class AmaApp(App):
                     follow_up_answer=fu_answer,
                     held_up=held_up,
                     assessment=assessment,
-                    completions=[q_comp, fu_comp, a_comp],
+                    model_answer=model_answer,
+                    completions=[q_comp, fu_comp, a_comp, ma_comp],
                 )
             )
 

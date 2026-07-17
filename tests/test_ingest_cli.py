@@ -21,6 +21,11 @@ def test_ingest_reports_tree_secrets_and_artifacts(
     with (
         mock.patch.dict("os.environ", env, clear=False),
         mock.patch("receipts.verify.kb.default_kb_dir", return_value=tmp_path / "kb"),
+        # Keep the test from writing into the user's real manifest.
+        mock.patch(
+            "receipts.ingest.manifest._DEFAULT_MANIFEST_PATH",
+            tmp_path / "manifest.json",
+        ),
     ):
         result = runner.invoke(app, ["ingest", str(fixture_repo)])
     assert result.exit_code == 0, result.output
@@ -44,8 +49,14 @@ def test_ingest_stores_in_kb_with_fake_provider(
     with (
         mock.patch.dict("os.environ", env, clear=False),
         mock.patch("receipts.verify.kb.default_kb_dir", return_value=tmp_path / "kb"),
+        mock.patch(
+            "receipts.ingest.manifest._DEFAULT_MANIFEST_PATH",
+            tmp_path / "manifest.json",
+        ),
     ):
         result = runner.invoke(app, ["ingest", str(fixture_repo)])
     assert result.exit_code == 0, result.output
     assert "Knowledge base:" in result.output
-    assert "artifact(s) stored" in result.output
+    # Phase 18B sync summary: everything is new on a first ingest.
+    assert "new" in result.output
+    assert "0 stale removed" in result.output

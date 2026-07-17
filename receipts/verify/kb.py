@@ -48,7 +48,7 @@ except (ImportError, OSError) as _chroma_err:
         "If you are on an unsupported or unusual architecture (e.g. 32-bit x86,\n"
         "RISC-V), chromadb may not be buildable. Open an issue and we can\n"
         "evaluate a fallback vector store:\n"
-        "https://github.com/ishaansharma/codebase-receipts-cli/issues\n"
+        "https://github.com/Ishaan-1606/receipts-cli/issues\n"
         "\n"
         f"Original error: {_chroma_err}\n"
     ) from None

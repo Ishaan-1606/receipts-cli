@@ -51,7 +51,7 @@ except (ImportError, OSError) as _tree_sitter_err:
         "    then re-run: pip install tree-sitter tree-sitter-language-pack\n"
         "\n"
         "If your platform is genuinely unsupported, open an issue at:\n"
-        "https://github.com/ishaansharma/codebase-receipts-cli/issues\n"
+        "https://github.com/Ishaan-1606/receipts-cli/issues\n"
         "\n"
         f"Original error: {_tree_sitter_err}\n"
     ) from None

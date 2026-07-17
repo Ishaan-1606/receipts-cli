@@ -1947,7 +1947,7 @@ Verifying ... against the knowledge base ...
 
 $ receipts verify resume.tex not-a-thing --all
 'not-a-thing' is not a folder, a git URL, or a known alias.
-  Known sources: pallets/itsdangerous, goatedmcp, one-more-light
+  Known sources: pallets/itsdangerous, receipts-cli, one-more-light
 ```
 
 The KB directory name says it all: `pallets_itsdangerous_0eed211a` — the

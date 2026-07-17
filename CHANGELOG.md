@@ -8,6 +8,91 @@
 
 ---
 
+## `1.0.0` &mdash; 2026-07-17
+
+> Phases 8 through 23. Multi-repo, scale, remote sources, universal
+> language coverage, a unified TUI, next-gen retrieval, and PDF resumes —
+> on top of the 0.1.0 foundation.
+
+### Model Answers &amp; Interview Prep
+
+- AMA reveals a grounded, honest model answer after every round (honest
+  reframe when no evidence exists) instead of just a pass/fail verdict
+- Dossier upgraded to one model answer per question, not one per bullet
+- Readiness tracking persists model answers via an additive DB migration
+
+### Complete Slash-Command Palette
+
+- `/check` `/setup` `/tui` `/export` `/ledger` `/dashboard` added to the
+  interactive REPL &mdash; every CLI command now has a slash equivalent
+- Fixed `/check` incorrectly fuzzy-matching into `/verify`
+- Fixed a dead `--session` flag on `receipts ledger` that silently did
+  nothing; added `TokenLedger.last_session_summary()`
+
+### Scale Provisioning
+
+- Ingest budget auto-scales to corpus size with importance allocation
+  (parsed code over file excerpts, round-robin across directories) instead
+  of a fixed cap spent in alphabetical order
+- Incremental sync via content hashing: only new/changed artifacts are
+  re-embedded on re-ingest &mdash; measured 249.6s cold to 4.7s warm (~53x)
+  on a 376-artifact codebase
+- Source-labelled, filterable retrieval closes a measured cross-source
+  contamination gap (86% of claims picked up wrong-project evidence in a
+  merged corpus; 0% with the filter)
+
+### Remote Sources
+
+- `receipts ingest <github-url>` gets a durable, URL-keyed knowledge base
+  and a manifest of aliases usable anywhere a folder is accepted
+- `GITHUB_TOKEN` support for private repos (never logged, scrubbed from
+  every error message), `--branch`, `--full-history`
+- `--jd-url` fetches a job description straight from a posting URL
+
+### Universal Language Coverage
+
+- Extraction parity for Java, Kotlin, Go, Rust, C, C++, C#, PHP, Ruby,
+  Swift &mdash; tree-sitter grammar node types probe-verified against the
+  installed parser (never guessed) plus a regex fallback for the Windows
+  path where tree-sitter is disabled
+
+### PDF &amp; Plain-Text Resumes
+
+- `verify`, `ama`, `dossier`, and `score` accept `.pdf` and `.txt` resumes
+  in addition to `.tex` &mdash; zero LLM cost, pure text extraction plus
+  layout heuristics, measured at 85% claim-fidelity against a `.tex`
+  ground truth
+- Scanned/image PDFs are rejected with guidance, never guessed at
+
+### TUI Hub
+
+- One unified app for dashboard, readiness, and ledger screens with
+  consistent keybindings and `--tui` deep links from each command
+- New per-model token/cost breakdown on the ledger screen
+
+### Next-Generation Retrieval
+
+- Hybrid retrieval: a from-scratch BM25 lexical index fused with dense
+  embeddings via reciprocal rank fusion, on by default &mdash; measured
+  recall@5 improvement (8/11 to 11/11) with false-evidence chunks going
+  *down*, not up
+- A self-checking calibration gate measures whether any retrieval upgrade
+  makes the tool more gullible before it ships. It already caught one:
+  query-expansion/HyDE doubled the false-evidence rate (15 to 30 chunks)
+  by generating fake supporting code and searching with it &mdash; that
+  feature now ships disabled by default
+- Contextual chunk enrichment, hierarchical corpus summaries, and an
+  LLM reranker, all opt-in and independently toggleable
+
+### Fixes
+
+- MiKTeX-aware TeX compiler with platform-ordered fallbacks (pdflatex
+  before latexmk on Windows, where latexmk needs Perl)
+- Architecture-aware install failure messages for tree-sitter and chromadb
+  on unsupported platforms, with concrete fix instructions per OS
+
+---
+
 ## `0.1.0` &mdash; 2026-07-08
 
 > The one that ships everything.

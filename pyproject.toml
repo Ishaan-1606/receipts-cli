@@ -1,6 +1,6 @@
 [project]
 name = "codebase-receipts-cli"
-version = "0.1.0"
+version = "1.0.0"
 description = "Receipts — resume claim verifier & codebase-grounded interview prep CLI"
 readme = "README.md"
 license = "MIT"

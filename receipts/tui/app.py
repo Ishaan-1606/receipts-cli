@@ -102,7 +102,7 @@ class ReceiptsApp(App):
         from receipts.config import load_settings
         from receipts.llm.factory import get_provider
         from receipts.resume.claim_extractor import extract_claims
-        from receipts.resume.tex_parser import parse_file
+        from receipts.resume.loader import load_resume
         from receipts.verify.kb import KnowledgeBase, default_kb_dir
         from receipts.verify.rewriter import rewrite_weak_bullets
         from receipts.verify.verifier import (
@@ -151,7 +151,7 @@ class ReceiptsApp(App):
         # --- Parse resume ---
         status.status_text = "Parsing resume..."
         log.write(f"Parsing [bold]{self.resume_path.name}[/bold] ...")
-        resume = parse_file(self.resume_path)
+        resume = load_resume(self.resume_path)
         log.write(f"  Name: {resume.name}")
         log.write(f"  Sections: {len(resume.sections)}")
 

@@ -19,7 +19,7 @@ from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
-from receipts.resume.tex_parser import ParsedResume, parse_file, parse_resume
+from receipts.resume.tex_parser import ParsedResume, parse_resume
 
 # ---------------------------------------------------------------------------
 # Data model
@@ -537,8 +537,10 @@ def score_resume(
 
 
 def score_tex_file(tex_path: Path, jd_text: str) -> ATSScore:
-    """Score a .tex resume file against a job description."""
-    resume = parse_file(tex_path)
+    """Score a resume file (.tex, .pdf, or .txt) against a job description."""
+    from receipts.resume.loader import load_resume
+
+    resume = load_resume(tex_path)
     return score_resume(resume, jd_text)
 
 

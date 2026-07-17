@@ -2386,6 +2386,94 @@ chunk retrieval got.
 
 ---
 
+## Phase 23 &mdash; PDF Resume Input (The Friction Killer)
+
+<details open>
+<summary><strong>What problem does this solve?</strong></summary>
+
+The tool demanded a `.tex` resume &mdash; and most people's resume is a
+PDF. Requiring LaTeX source filtered out the overwhelming majority of
+potential users at the front door, before they ever saw a verdict. This
+phase lets `verify`, `ama`, `dossier`, and `score` accept a `.pdf` (or
+`.txt`) directly. And despite the "multimodal" sound of it, it costs
+**zero LLM calls and zero API money**: reading text out of a PDF is plain
+Python (`pypdf`), and rebuilding the structure is rules, not AI.
+
+</details>
+
+<details open>
+<summary><strong>How does it work?</strong></summary>
+
+### One loader, two parsers (`resume/loader.py`)
+
+Every command now loads resumes through a single dispatcher: `.tex` goes
+to the macro-aware parser (exact structure &mdash; still the best input),
+`.pdf`/`.txt` go to the new heuristic parser. Both emit the identical
+`ParsedResume` structures, so claim extraction, verification, AMA, and the
+dossier didn't change by a single line. The one deliberate exception:
+`rewrite` produces an optimized `.tex` file, which is impossible without
+the `.tex` source &mdash; it now says so plainly instead of failing weirdly.
+
+### Rebuilding structure from flat text (`resume/pdf_parser.py`)
+
+A PDF has no `\resumeItem{}` macros to anchor on &mdash; just lines. The
+parser rebuilds the tree with layout heuristics, each one earned from a
+real failure during development:
+
+- **Sections**: short lines matching a keyword set (Education, Projects,
+  Skills&hellip;), singular/plural tolerant &mdash; the real resume's
+  "Publication" section was missed until the plural rule was added.
+- **Bullets**: lines starting with a bullet glyph &mdash; where "glyph" is
+  deliberately loose, because PDF extractors map list markers to arbitrary
+  characters (the probe produced `\x7f`, not `•`).
+- **Wrapped lines**: a long bullet that continues on the next line gets
+  rejoined; a date-only line ("May 2024 &ndash; Aug 2024") merges into the
+  heading above it rather than becoming a phantom entry.
+- **Skills-style sections**: every line ("Languages: Python, SQL") becomes
+  its own claim-bearing entry, matching the .tex parser's behavior.
+
+### Honesty at the boundary
+
+A scanned/image PDF has no text layer at all. The parser refuses it with
+"export a text-based PDF or use the .tex source" &mdash; it never OCR-guesses.
+Same rule as everywhere else in this project: a wrong parse would produce
+wrong verdicts wearing a confident face.
+
+### Measured against ground truth
+
+The acid test: compile the real resume's `.tex` to PDF with pdflatex, parse
+the PDF, and compare against parsing the `.tex` directly. Result: name
+correct, **all 6 sections found, 101 vs 109 claims extracted, 85% exact
+claim-value overlap** &mdash; the missing slice is whitespace variants from
+PDF text extraction ("10 000-row" versus "10000-row"), not lost content.
+Good enough to verify a resume you never wrote LaTeX for.
+
+</details>
+
+<details open>
+<summary><strong>What would happen if this didn't exist?</strong></summary>
+
+The install funnel would leak at its widest point: "point it at your
+resume" would carry a silent asterisk &mdash; *only if your resume is LaTeX
+source* &mdash; and most users would bounce at the very first command. For
+a tool whose pitch is reducing interview-prep friction, demanding a niche
+typesetting format was the biggest friction in the product.
+
+</details>
+
+<details>
+<summary><strong>New terms</strong></summary>
+
+| Term | Definition |
+|------|-----------|
+| **Text layer** | The machine-readable text embedded in a normal PDF. Exported PDFs have one; scanned photographs of paper don't &mdash; which is why the former parse and the latter are refused. |
+| **Layout heuristics** | Rules that infer document structure from visual conventions (short caps line = section header, glyph-prefixed line = bullet) instead of explicit markup. |
+| **Dispatcher** | One function that picks the right parser by file extension, so every command supports every format through a single door. |
+
+</details>
+
+---
+
 <br>
 
 <p align="center">

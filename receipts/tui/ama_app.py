@@ -126,7 +126,7 @@ class AmaApp(App):
         from receipts.llm.factory import get_provider
         from receipts.llm.provider import CompletionResult
         from receipts.resume.claim_extractor import extract_claims
-        from receipts.resume.tex_parser import parse_file
+        from receipts.resume.loader import load_resume
         from receipts.verify.kb import KnowledgeBase, default_kb_dir
         from receipts.verify.verifier import (
             group_claims_by_bullet,
@@ -170,7 +170,7 @@ class AmaApp(App):
 
         # --- Verify claims first ---
         status.status_text = "Verifying claims..."
-        resume = parse_file(self.resume_path)
+        resume = load_resume(self.resume_path)
         claims = extract_claims(resume, sections=self.sections, entries=self.entries)
         if self.entries:
             log.write(f"Scoped to entries: {', '.join(self.entries)} (+ skills)")

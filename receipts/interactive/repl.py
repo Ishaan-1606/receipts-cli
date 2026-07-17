@@ -305,7 +305,7 @@ def _cmd_verify(args: str) -> None:
     _echo("  Verify resume claims", bold=True)
     _echo("")
 
-    resume_path = _prompt_path("Resume .tex path")
+    resume_path = _prompt_path("Resume path (.tex or .pdf)")
     if resume_path is None:
         return
 
@@ -343,7 +343,7 @@ def _cmd_tui(args: str) -> None:
     _echo("  Verify TUI", bold=True)
     _echo("")
 
-    resume_path = _prompt_path("Resume .tex path")
+    resume_path = _prompt_path("Resume path (.tex or .pdf)")
     if resume_path is None:
         return
 
@@ -388,7 +388,7 @@ def _cmd_ama(args: str) -> None:
     _echo("  Mock Interview (AMA)", bold=True)
     _echo("")
 
-    resume_path = _prompt_path("Resume .tex path")
+    resume_path = _prompt_path("Resume path (.tex or .pdf)")
     if resume_path is None:
         return
 
@@ -448,7 +448,7 @@ def _cmd_rewrite(args: str) -> None:
     _echo("  ATS-Optimized Rewrite", bold=True)
     _echo("")
 
-    resume_path = _prompt_path("Resume .tex path")
+    resume_path = _prompt_path("Resume path (.tex or .pdf)")
     if resume_path is None:
         return
 
@@ -496,7 +496,7 @@ def _cmd_score(args: str) -> None:
     _echo("  ATS Score", bold=True)
     _echo("")
 
-    resume_path = _prompt_path("Resume .tex path")
+    resume_path = _prompt_path("Resume path (.tex or .pdf)")
     if resume_path is None:
         return
 
@@ -533,7 +533,7 @@ def _cmd_dossier(args: str) -> None:
     _echo("  Interview Defense Dossier", bold=True)
     _echo("")
 
-    resume_path = _prompt_path("Resume .tex path")
+    resume_path = _prompt_path("Resume path (.tex or .pdf)")
     if resume_path is None:
         return
 

@@ -533,9 +533,9 @@ def _resolve_entries(
         return None
 
     from receipts.resume.claim_extractor import classify_section
-    from receipts.resume.tex_parser import parse_file
+    from receipts.resume.loader import load_resume
 
-    resume = parse_file(resume_path)
+    resume = load_resume(resume_path)
     candidates: list[tuple[str, str]] = []  # (section, heading)
     for sec in resume.sections:
         if classify_section(sec.name) not in ("project", "experience"):
@@ -582,7 +582,7 @@ def _resolve_entries(
 
 @app.command()
 def verify(
-    resume: str = typer.Argument(..., help="Path to the .tex resume file."),
+    resume: str = typer.Argument(..., help="Path to the resume: .tex, text-based .pdf, or .txt."),
     source: str | None = typer.Argument(
         None,
         help="Codebase to verify against: a local folder, a git URL, or a"
@@ -680,7 +680,7 @@ def _run_verify(
     from receipts.config import load_settings
     from receipts.llm.factory import get_provider
     from receipts.resume.claim_extractor import extract_claims
-    from receipts.resume.tex_parser import parse_file
+    from receipts.resume.loader import load_resume
     from receipts.verify.kb import KnowledgeBase
     from receipts.verify.verifier import verify_claims
 
@@ -742,7 +742,7 @@ def _run_verify(
     provider = get_provider(settings, verify=True)
 
     typer.echo(f"Parsing {resume_path.name} ...")
-    resume = parse_file(resume_path)
+    resume = load_resume(resume_path)
     typer.echo(f"  Name: {resume.name}")
     typer.echo(f"  Sections: {len(resume.sections)}")
 
@@ -879,7 +879,7 @@ def _run_keyword_gap(jd_path: Path, resume, kb, provider, threshold: float) -> N
 
 @app.command()
 def tui(
-    resume: str = typer.Argument(..., help="Path to the .tex resume file."),
+    resume: str = typer.Argument(..., help="Path to the resume: .tex, text-based .pdf, or .txt."),
     source: str = typer.Argument(
         ...,
         help="Codebase: local folder, git URL, or manifest alias"
@@ -932,7 +932,7 @@ def tui(
 
 @app.command()
 def ama(
-    resume: str = typer.Argument(..., help="Path to the .tex resume file."),
+    resume: str = typer.Argument(..., help="Path to the resume: .tex, text-based .pdf, or .txt."),
     source: str = typer.Argument(
         ..., help="Local folder of the codebase (must have been ingested)."
     ),
@@ -1077,7 +1077,7 @@ def _run_ama(
     from receipts.config import load_settings
     from receipts.llm.factory import get_provider
     from receipts.resume.claim_extractor import extract_claims
-    from receipts.resume.tex_parser import parse_file
+    from receipts.resume.loader import load_resume
     from receipts.verify.kb import KnowledgeBase
     from receipts.verify.verifier import verify_claims
 
@@ -1104,7 +1104,7 @@ def _run_ama(
     provider = get_provider(settings, verify=True)
 
     typer.echo(f"Parsing {resume_path.name} ...")
-    resume = parse_file(resume_path)
+    resume = load_resume(resume_path)
     claims = extract_claims(resume, sections=sections, entries=entries)
 
     typer.echo(f"Verifying {len(claims)} claim(s) ...")
@@ -1214,7 +1214,7 @@ def _run_ama(
 
 @app.command()
 def rewrite(
-    resume: str = typer.Argument(..., help="Path to the .tex resume file."),
+    resume: str = typer.Argument(..., help="Path to the resume: .tex, text-based .pdf, or .txt."),
     source: str = typer.Argument(
         ..., help="Local folder of the codebase (must have been ingested)."
     ),
@@ -1264,6 +1264,14 @@ def rewrite(
     ),
 ) -> None:
     """Verify claims and generate an optimized .tex resume with rewritten bullets."""
+    if Path(resume).suffix.lower() != ".tex":
+        typer.secho(
+            "rewrite outputs an optimized .tex, so it needs your .tex source."
+            " (verify, ama, dossier, and score all accept .pdf resumes.)",
+            fg=typer.colors.RED,
+            err=True,
+        )
+        raise typer.Exit(1)
     entries = _resolve_entries(Path(resume), section, entry, scope_all)
     try:
         jd = _resolve_jd(jd, jd_url)
@@ -1364,7 +1372,7 @@ def _run_rewrite_pipeline(
     from receipts.mine.code_metrics import mine_code_facts
     from receipts.mine.git_evidence import mine_git_evidence
     from receipts.resume.claim_extractor import extract_claims
-    from receipts.resume.tex_parser import parse_file
+    from receipts.resume.loader import load_resume
     from receipts.rewrite.optimizer import (
         group_results_by_bullet,
         optimize_rewrites,
@@ -1411,7 +1419,7 @@ def _run_rewrite_pipeline(
 
     typer.echo("")
     typer.echo(f"Parsing {resume_path.name} ...")
-    resume = parse_file(resume_path)
+    resume = load_resume(resume_path)
     claims = extract_claims(resume, sections=sections, entries=entries)
 
     if sections:
@@ -1547,7 +1555,7 @@ def _run_rewrite_pipeline(
 
 @app.command()
 def score(
-    resume: str = typer.Argument(..., help="Path to the .tex resume file."),
+    resume: str = typer.Argument(..., help="Path to the resume: .tex, text-based .pdf, or .txt."),
     jd: str | None = typer.Argument(
         None,
         help="Path to a job description text file (or use --jd-url).",
@@ -1673,7 +1681,7 @@ def _run_score(
 
 @app.command()
 def dossier(
-    resume: str = typer.Argument(..., help="Path to the .tex resume file."),
+    resume: str = typer.Argument(..., help="Path to the resume: .tex, text-based .pdf, or .txt."),
     source: str = typer.Argument(
         ..., help="Local folder of the codebase (must have been ingested)."
     ),
@@ -1758,7 +1766,7 @@ def _run_dossier(
     from receipts.prep.dossier import build_dossier, render_markdown
     from receipts.prep.readiness import ReadinessStore
     from receipts.resume.claim_extractor import extract_claims
-    from receipts.resume.tex_parser import parse_file
+    from receipts.resume.loader import load_resume
     from receipts.verify.kb import KnowledgeBase
     from receipts.verify.verifier import verify_claims
 
@@ -1781,7 +1789,7 @@ def _run_dossier(
     provider = get_provider(settings, verify=True)
 
     typer.echo(f"Parsing {resume_path.name} ...")
-    resume = parse_file(resume_path)
+    resume = load_resume(resume_path)
     claims = extract_claims(resume, sections=sections, entries=entries)
     typer.echo(f"  Claims extracted: {len(claims)}")
 

@@ -76,7 +76,7 @@ class DossierApp(App):
         from receipts.prep.dossier import build_dossier, render_markdown
         from receipts.prep.readiness import ReadinessStore
         from receipts.resume.claim_extractor import extract_claims
-        from receipts.resume.tex_parser import parse_file
+        from receipts.resume.loader import load_resume
         from receipts.verify.kb import KnowledgeBase, default_kb_dir
         from receipts.verify.verifier import verify_claims
 
@@ -106,7 +106,7 @@ class DossierApp(App):
             return
 
         status.status_text = "Parsing resume..."
-        resume = parse_file(self.resume_path)
+        resume = load_resume(self.resume_path)
         claims = extract_claims(resume, sections=self.sections, entries=self.entries)
         log.write(f"Claims: {len(claims)}")
 

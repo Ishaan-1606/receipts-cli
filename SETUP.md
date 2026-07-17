@@ -196,7 +196,13 @@ PHP, Ruby, Swift all get real function/class-level extraction.
 
 ```bash
 uv run receipts verify resume.tex path/to/some/project
+uv run receipts verify resume.pdf path/to/some/project   # PDFs work too
 ```
+
+Verify, AMA, dossier, and score all accept a `.tex` source, a text-based
+`.pdf`, or a plain `.txt` export. The one exception: `rewrite` outputs an
+optimized `.tex`, so it needs the `.tex` source. Scanned/image PDFs have
+no text to read and are rejected with a clear message.
 
 Each claim is classified **Verified**, **Plausible**, or **Unsupported**.
 Add flags for more:

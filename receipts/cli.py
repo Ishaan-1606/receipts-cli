@@ -100,6 +100,24 @@ def setup() -> None:
         values["GEMINI_API_KEY"] = typer.prompt(
             "GEMINI_API_KEY", hide_input=True
         ).strip()
+        typer.echo("")
+        typer.echo(
+            "Gemini's free-tier embedding quota is limited, and a ChromaDB"
+            " collection is locked to whichever model embedded it first —"
+            " mixing providers on the same knowledge base breaks it."
+        )
+        use_ollama_embed = (
+            typer.prompt(
+                "Use local Ollama for embeddings instead? Recommended;"
+                " needs Ollama + nomic-embed-text pulled (y/n)",
+                default="y",
+            )
+            .strip()
+            .lower()
+            .startswith("y")
+        )
+        if use_ollama_embed:
+            values["RECEIPTS_EMBED_PROVIDER"] = "ollama"
     elif provider == "anthropic":
         typer.echo("")
         typer.echo("Get a key at https://console.anthropic.com/ (paid).")

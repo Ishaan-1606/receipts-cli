@@ -8,6 +8,22 @@
 
 ---
 
+## `1.0.1` &mdash; 2026-07-18
+
+> Patch release — one real bug, found by using the published package.
+
+### Fixes
+
+- `receipts setup`'s Gemini branch never set `RECEIPTS_EMBED_PROVIDER`, so a
+  project first ingested under Ollama and later switched to Gemini would hit
+  `InvalidArgumentError` from ChromaDB on the next ingest (a collection is
+  dimension-locked to whichever model first embedded into it — Ollama's
+  `nomic-embed-text` is 768-dim, Gemini's embedding model is 3072-dim). The
+  wizard now asks (default yes) whether to route embeddings through Ollama
+  instead, mirroring the existing Anthropic-branch prompt.
+
+---
+
 ## `1.0.0` &mdash; 2026-07-17
 
 > Phases 8 through 23. Multi-repo, scale, remote sources, universal

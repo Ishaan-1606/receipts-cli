@@ -582,7 +582,9 @@ def _resolve_entries(
 
 @app.command()
 def verify(
-    resume: str = typer.Argument(..., help="Path to the resume: .tex, text-based .pdf, or .txt."),
+    resume: str = typer.Argument(
+        ..., help="Path to the resume: .tex, text-based .pdf, or .txt."
+    ),
     source: str | None = typer.Argument(
         None,
         help="Codebase to verify against: a local folder, a git URL, or a"
@@ -879,7 +881,9 @@ def _run_keyword_gap(jd_path: Path, resume, kb, provider, threshold: float) -> N
 
 @app.command()
 def tui(
-    resume: str = typer.Argument(..., help="Path to the resume: .tex, text-based .pdf, or .txt."),
+    resume: str = typer.Argument(
+        ..., help="Path to the resume: .tex, text-based .pdf, or .txt."
+    ),
     source: str = typer.Argument(
         ...,
         help="Codebase: local folder, git URL, or manifest alias"
@@ -932,7 +936,9 @@ def tui(
 
 @app.command()
 def ama(
-    resume: str = typer.Argument(..., help="Path to the resume: .tex, text-based .pdf, or .txt."),
+    resume: str = typer.Argument(
+        ..., help="Path to the resume: .tex, text-based .pdf, or .txt."
+    ),
     source: str = typer.Argument(
         ..., help="Local folder of the codebase (must have been ingested)."
     ),
@@ -1214,7 +1220,9 @@ def _run_ama(
 
 @app.command()
 def rewrite(
-    resume: str = typer.Argument(..., help="Path to the resume: .tex, text-based .pdf, or .txt."),
+    resume: str = typer.Argument(
+        ..., help="Path to the resume: .tex, text-based .pdf, or .txt."
+    ),
     source: str = typer.Argument(
         ..., help="Local folder of the codebase (must have been ingested)."
     ),
@@ -1555,7 +1563,9 @@ def _run_rewrite_pipeline(
 
 @app.command()
 def score(
-    resume: str = typer.Argument(..., help="Path to the resume: .tex, text-based .pdf, or .txt."),
+    resume: str = typer.Argument(
+        ..., help="Path to the resume: .tex, text-based .pdf, or .txt."
+    ),
     jd: str | None = typer.Argument(
         None,
         help="Path to a job description text file (or use --jd-url).",
@@ -1681,7 +1691,9 @@ def _run_score(
 
 @app.command()
 def dossier(
-    resume: str = typer.Argument(..., help="Path to the resume: .tex, text-based .pdf, or .txt."),
+    resume: str = typer.Argument(
+        ..., help="Path to the resume: .tex, text-based .pdf, or .txt."
+    ),
     source: str = typer.Argument(
         ..., help="Local folder of the codebase (must have been ingested)."
     ),

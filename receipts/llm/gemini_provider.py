@@ -49,13 +49,26 @@ Gemini free-tier rate limit hit (HTTP 429) and did not clear after several
 retries. Wait a few minutes and re-run, or switch back to local Ollama:
   set RECEIPTS_PROVIDER=ollama (the default)."""
 
-_DAILY_QUOTA_HELP = """\
-Gemini free-tier DAILY quota exhausted for this model (HTTP 429, per-day
-limit) — retrying won't help until the quota resets at midnight Pacific.
-Options:
+_DAILY_QUOTA_CHAT_OPTIONS = """\
   - switch to local Ollama for now: set RECEIPTS_PROVIDER=ollama
-  - try a model with a separate quota: set GEMINI_CHAT_MODEL=gemini-3.5-flash-lite
-  - wait for the daily reset."""
+  - try a model with a separate quota: set GEMINI_CHAT_MODEL=gemini-flash-lite-latest"""
+
+_DAILY_QUOTA_EMBED_OPTIONS = """\
+  - route embeddings through local Ollama instead (no quota, faster):
+    set RECEIPTS_EMBED_PROVIDER=ollama  (needs 'ollama pull nomic-embed-text';
+    a knowledge base built on Gemini embeddings must be re-ingested after
+    switching — embedding models can't be mixed within one knowledge base)"""
+
+
+def _daily_quota_help(model: str, *, is_embed: bool) -> str:
+    options = _DAILY_QUOTA_EMBED_OPTIONS if is_embed else _DAILY_QUOTA_CHAT_OPTIONS
+    return (
+        f"Gemini free-tier DAILY quota exhausted for '{model}' (HTTP 429,"
+        " per-day\nlimit) — retrying won't help until the quota resets at"
+        " midnight Pacific.\nOptions:\n"
+        f"{options}\n"
+        "  - wait for the daily reset."
+    )
 
 
 class GeminiProvider(LLMProvider):
@@ -97,7 +110,9 @@ class GeminiProvider(LLMProvider):
             file=sys.stderr,
         )
 
-    def _with_rate_limit_retry(self, fn: Callable[[], _T]) -> _T:
+    def _with_rate_limit_retry(
+        self, fn: Callable[[], _T], *, model: str | None = None
+    ) -> _T:
         """Run an API call, waiting out transient 429/503s before giving up.
 
         Free-tier quotas (requests + tokens) reset every minute and
@@ -113,8 +128,17 @@ class GeminiProvider(LLMProvider):
                     raise
                 # A per-DAY quota 429 won't clear until midnight Pacific —
                 # waiting is pointless, so fail fast with a clear message.
+                # Chat and embeddings have separate daily quotas, so the
+                # message must name the exhausted model: suggesting a chat
+                # model swap when the EMBED quota died sends the user down
+                # a dead end.
                 if code == 429 and "perday" in str(exc).lower():
-                    raise ProviderUnavailableError(_DAILY_QUOTA_HELP) from exc
+                    exhausted = model or self.chat_model
+                    raise ProviderUnavailableError(
+                        _daily_quota_help(
+                            exhausted, is_embed=exhausted == self.embed_model
+                        )
+                    ) from exc
                 reason = (
                     "free-tier rate limit hit"
                     if code == 429
@@ -134,7 +158,8 @@ class GeminiProvider(LLMProvider):
             response = self._with_rate_limit_retry(
                 lambda: self._client.models.generate_content(
                     model=self.chat_model, contents=user, config=config
-                )
+                ),
+                model=self.chat_model,
             )
         except genai_errors.APIError as exc:
             raise self._translate_api_error(exc, model=self.chat_model) from exc
@@ -173,7 +198,8 @@ class GeminiProvider(LLMProvider):
             response = self._with_rate_limit_retry(
                 lambda: self._client.models.embed_content(
                     model=self.embed_model, contents=contents
-                )
+                ),
+                model=self.embed_model,
             )
         except genai_errors.APIError as exc:
             raise self._translate_api_error(exc, model=self.embed_model) from exc

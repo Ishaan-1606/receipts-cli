@@ -186,6 +186,51 @@ def test_daily_quota_429_fails_fast_without_retry():
     assert provider._client.models.generate_content.call_count == 1
 
 
+def test_daily_quota_message_names_the_chat_model():
+    """The chat-quota message must name the model and suggest a REAL model id.
+
+    It used to suggest 'gemini-3.5-flash-lite', which does not exist — the
+    evergreen '-latest' alias can't go stale the same way.
+    """
+    provider = _make_provider()
+    provider._client.models.generate_content.side_effect = genai_errors.APIError(
+        429,
+        {"error": {"message": "quota_id: GenerateRequestsPerDayPerProjectPerModel"}},
+    )
+
+    with mock.patch("receipts.llm.gemini_provider.time.sleep"):
+        with pytest.raises(ProviderUnavailableError) as excinfo:
+            provider.complete("sys", "user")
+
+    message = str(excinfo.value)
+    assert "'test-chat'" in message
+    assert "gemini-flash-lite-latest" in message
+    assert "gemini-3.5-flash-lite" not in message
+
+
+def test_daily_quota_on_embed_recommends_ollama_embeddings():
+    """Embed quota exhaustion must NOT suggest swapping the chat model.
+
+    Chat and embeddings have separate daily quotas; when the embed quota
+    dies (free tier: 1,000 requests/day), a chat-model swap fixes nothing.
+    The right advice is RECEIPTS_EMBED_PROVIDER=ollama.
+    """
+    provider = _make_provider()
+    provider._client.models.embed_content.side_effect = genai_errors.APIError(
+        429,
+        {"error": {"message": "Quota exceeded: EmbedContentRequestsPerDayPerProject"}},
+    )
+
+    with mock.patch("receipts.llm.gemini_provider.time.sleep"):
+        with pytest.raises(ProviderUnavailableError) as excinfo:
+            provider.embed(["some text"])
+
+    message = str(excinfo.value)
+    assert "'test-embed'" in message
+    assert "RECEIPTS_EMBED_PROVIDER=ollama" in message
+    assert "GEMINI_CHAT_MODEL" not in message
+
+
 def test_check_available_validates_model():
     provider = _make_provider()
     provider._client.models.get.return_value = mock.Mock()

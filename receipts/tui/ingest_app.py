@@ -93,7 +93,7 @@ class IngestApp(App):
                 f"[{color}]Secrets scan: {len(report.findings)} finding(s)[/{color}]"
             )
             for finding in report.findings[:10]:
-                log.write(f"  [dim]{finding.rule}: {finding.rel_path}[/dim]")
+                log.write(f"  [dim]{finding.kind}: {finding.rel_path}[/dim]")
         else:
             log.write("[green]Secrets scan: clean.[/green]")
 

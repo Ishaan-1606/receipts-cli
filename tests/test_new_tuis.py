@@ -112,6 +112,37 @@ async def test_hub_deep_link_lands_on_readiness(tmp_path, monkeypatch):
         assert app.screen.SUB_TITLE == "readiness"
 
 
+@pytest.mark.asyncio
+async def test_ingest_app_renders_secret_findings_without_crashing(
+    fixture_repo, monkeypatch
+):
+    """Regression: the TUI's finding formatter must use real SecretFinding
+    fields. It used to read `.rule`, a field that never existed — invisible
+    on the plain CLI path (which calls report.render() instead) but a hard
+    crash here, and only once a scan actually finds something to report.
+    """
+    from textual.widgets import RichLog
+
+    monkeypatch.setenv("RECEIPTS_PROVIDER", "fake")
+
+    written: list[str] = []
+    original_write = RichLog.write
+
+    def _capture(self, content, *args, **kwargs):
+        written.append(str(content))
+        return original_write(self, content, *args, **kwargs)
+
+    monkeypatch.setattr(RichLog, "write", _capture)
+
+    app = IngestApp(fixture_repo, token_budget=50_000)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.pause()  # let on_mount's run_worker() get scheduled
+        await app.workers.wait_for_complete()
+
+    assert any("aws-access-key-id" in line for line in written)
+    assert not any("Error" in line for line in written)
+
+
 def test_claims_table_result_lookup():
     """Row selection maps back to the full verification result."""
     from receipts.resume.claim_extractor import Claim

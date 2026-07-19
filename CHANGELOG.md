@@ -8,6 +8,31 @@
 
 ---
 
+## `1.0.2` &mdash; 2026-07-19
+
+> Patch release — two bugs found while running the full command gauntlet
+> end-to-end on the published package.
+
+### Fixes
+
+- `ingest --tui` crashed with `AttributeError` whenever the secrets scan
+  actually found something: the TUI's finding formatter referenced a field
+  (`SecretFinding.rule`) that never existed. Clean scans were unaffected,
+  which is exactly why it slipped through — the regression test now drives
+  the real Textual worker against a fixture repo with a committed `.env`,
+  `.venv`, and AWS key.
+- The Gemini free-tier daily-quota error gave dead-end advice: it suggested
+  a model id that does not exist (`gemini-3.5-flash-lite`) and never said
+  *which* model's quota was exhausted. Chat and embeddings have separate
+  daily quotas (embeddings: 1,000 requests/day — measured), so suggesting a
+  chat-model swap when the embed quota died sent users down a dead end. The
+  message now names the exhausted model and gives the right remedy per
+  side: the evergreen `gemini-flash-lite-latest` alias for chat,
+  `RECEIPTS_EMBED_PROVIDER=ollama` (with the re-ingest caveat) for
+  embeddings.
+
+---
+
 ## `1.0.1` &mdash; 2026-07-18
 
 > Patch release — one real bug, found by using the published package.

@@ -93,7 +93,15 @@ def lookup_source(
     ]
     if not matches:
         return None
-    return max(matches, key=lambda e: e.last_ingested)
+    # Ties matter: two ingests inside one clock tick (Windows' time.time()
+    # granularity is ~15ms) share a timestamp, and max() would return the
+    # FIRST match — the older record. Walk in manifest order with >= so the
+    # later-written entry wins, which is what "most recently ingested" means.
+    newest = matches[0]
+    for entry in matches[1:]:
+        if entry.last_ingested >= newest.last_ingested:
+            newest = entry
+    return newest
 
 
 def known_aliases(*, manifest_path: Path | None = None) -> list[str]:

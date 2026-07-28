@@ -10,8 +10,12 @@ dist/
 # BYOK — real keys live here and must never be committed
 .env
 
-# Personal test data — your actual resume and target JD stay local
+# Personal test data — your actual resume and target JD stay local.
+# The compiled PDF carries phone/address, so it stays local too.
 resume.tex
+resume.pdf
+resume.log
+resume.out
 jd.txt
 
 # Generated outputs (rebuilt by the tool on demand)
